@@ -140,7 +140,7 @@ bug anyAttempt 'Subscribers|NoneMissed|DownLast' $topic 's/ok && \(body\.GetAtte
 # as it arrives, so they may reach two processes.
 bug nameMonitor DownLast $pubsub 's/\t\tdefault:\n\t\t\tf, err := to\.Call\[\*pubsubv1\.Found\]\(ctx, p, &pubsubv1\.Lookup\{\}\)\n.*?\n\t\t\tto, lookedUp = proc\.AddrOf\[proto\.Message\]\(proc\.PIDFromProto\(f\.GetFrom\(\)\)\), true\n//s'
 # A topic sends each event to one subscriber only.
-bug sendsToOne NoneMissed $topic 's/(\t\t_ = t\.p\.SendTo\(pid, m\.Body\)\n)/$1\t\tbreak\n/'
+bug sendsToOne 'NoneMissed|InOrder' $topic 's/(\t\t_ = t\.p\.SendTo\(pid, m\.Body\)\n)/$1\t\tbreak\n/'
 # A relay whose topic ends ends normally, not with the topic's reason.
 bug relayEndsNormal DownLast $topic 's/\t\t\treturn &proc\.ExitError\{Reason: m\.Down\.Reason\}/\t\t\treturn errDone/'
 # A Subscribe that fails keeps its monitor, whose Down comes.
