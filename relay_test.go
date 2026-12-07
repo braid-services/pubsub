@@ -103,6 +103,16 @@ func (slowRelay) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata,
 	return md, nil
 }
 
+// slowEvents holds a topic for a while on each event it sends.
+type slowEvents struct{ proc.NopHooks }
+
+func (slowEvents) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+	if _, ok := s.Body.(*wrapperspb.Int64Value); ok && s.FromLabel == "pubsub.topic" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return md, nil
+}
+
 // Through a relay, as on the topic's own node, the events the topic keeps
 // are in the subscriber's mailbox when Subscribe returns: the relay's first
 // subscriber's too, for which the relay subscribes to the topic.
@@ -110,11 +120,11 @@ func (slowRelay) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata,
 func TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// The relay is slow to take the topic's events, so they are in the
-		// subscriber's mailbox only if Subscribe waited for them.
+		// subscriber's mailbox only if Subscribe waited for them; the topic
+		// is slow to send them, so they reach the relay before its answer
+		// only if the topic sent them first.
 		slow := proctest.WithConfig(func(name string, cfg *proc.Config) {
-			if name == "b" {
-				cfg.Hooks = slowRelay{}
-			}
+			cfg.Hooks = map[string]proc.Hooks{"a": slowEvents{}, "b": slowRelay{}}[name]
 		})
 		c := proctest.NewWith(t, []proctest.Option{slow}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
