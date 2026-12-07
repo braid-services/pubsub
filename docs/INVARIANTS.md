@@ -129,10 +129,11 @@ A subscription receives every event the topic takes after it, until its
 - **FuzzTopics:** NoneMissed, checked in runs with no bound
 - **Broken on purpose:** `sendsToOne`, `publish` sending to one subscriber:
   TestATopicByNameAndByPIDGetsTwoRelays, TestEventsKeepTheirMetadata,
-  TestRemoteSubscribersShareARelay; FuzzTopics (InOrder, 1 s: a subscriber
-  that gets a later event missed those between). proc v0.1.0, whose watch
-  that gets no link cuts nothing: the relay its topic dropped waits with no
-  `Down`, TestARelayItsTopicCannotReachEnds.
+  TestRemoteSubscribersShareARelay; FuzzTopics (1 s: KeptFirst, InOrder or
+  NoneMissed, as the event a subscription missed is its first, one between,
+  or its last). proc v0.1.0, whose watch that gets no link cuts nothing: the
+  relay its topic dropped waits with no `Down`,
+  TestARelayItsTopicCannotReachEnds.
 
 ## I05 The Down ends the events, and says the topic's reason
 
