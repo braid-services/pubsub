@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("9Ax\x02x\x85BC7\x85A71xY*\x85%\x85xC7A1&*%7BAx\x02ay$7Y1c*+\x85Z.9)bcB\x85\x85xxy1)")

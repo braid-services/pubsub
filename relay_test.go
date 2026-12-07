@@ -170,6 +170,64 @@ func TestRemoteSubscribersSeeTheTopicsNodeGo(t *testing.T) {
 	})
 }
 
+// A topic whose node cannot reach the relay's as it monitors the relay drops
+// it, though its answer goes by the next dial: the relay's link to the
+// topic's node is cut too (proc's I38), so its subscriber sees the relay
+// end, rather than wait for events the topic no longer sends.
+// Guards I04, I08.
+func TestARelayItsTopicCannotReachEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var refuse atomic.Bool // a's next dial to b fails
+		once := proctest.WithConfig(func(name string, cfg *proc.Config) {
+			if name != "a" {
+				return
+			}
+			next := cfg.Resolver
+			cfg.Resolver = proc.ResolverFunc(func(ctx context.Context, node string) (string, error) {
+				if node == "b" && refuse.CompareAndSwap(true, false) {
+					return "", errors.New("no route to b")
+				}
+				return next.Resolve(ctx, node)
+			})
+		})
+		c := proctest.NewWith(t, []proctest.Option{once}, "a", "b")
+		a, b := c.Node("a"), c.Node("b")
+		topic := spawn(t, a, pubsub.Config{})
+		c.Partition("a", "b") // no link either way: the topic's monitor dials
+		c.Heal("a", "b")
+		refuse.Store(true)
+		got := make(chan string, 1)
+		if _, err := b.Spawn(func(p *proc.Process[proto.Message]) error {
+			if _, err := topic.Subscribe(ctx(t), p); errors.Is(err, proc.ErrNoConnection) {
+				got <- "no connection"
+				return nil
+			} else if err != nil {
+				got <- "subscribe: " + err.Error()
+				return nil
+			}
+			m, err := p.Receive()
+			if err != nil {
+				return err
+			}
+			if m.Down != nil {
+				got <- "down " + m.Down.Reason
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// b ends the session as its link is cut: the relay's call fails with
+		// it, or the relay ends once it has answered.
+		g := within(t, got, "the relay's end")
+		if g != "down "+proc.ReasonNoConnection && g != "no connection" {
+			t.Fatalf("got %q", g)
+		}
+		if refuse.Load() {
+			t.Fatal("a never dialed b")
+		}
+	})
+}
+
 // A relay subscribes to its topic within the time its first subscriber has:
 // when the subscriber gives up, so does the relay, and it ends.
 func TestRelayGivesUpWithItsFirstSubscriber(t *testing.T) {

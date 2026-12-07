@@ -68,6 +68,11 @@ fuzzer written for it, found. To move:
   in v0.17.0 they retried with those events left behind.
 - A relay that no `Subscribe` reached, its caller having given up first,
   ends.
+- A relay whose topic drops it as unreachable ends, and its subscribers
+  get a `Down` with `noconnection`: the topic's monitor of the relay that
+  cannot go cuts the relay's link to the topic's node (proc v0.1.1's
+  I38). In v0.17.0 the relay went on, its link to the topic up, waiting
+  for events the topic no longer sent.
 - Through a relay, `Subscribe` fails with `proc.ErrLinkBusy`,
   `proc.ErrNodeStopped` and `context.Canceled` as sentinels too; in
   v0.17.0 they came wrapped, as text `errors.Is` does not match.

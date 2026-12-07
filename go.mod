@@ -3,7 +3,7 @@ module braid.services/pubsub
 go 1.27.1
 
 require (
-	braid.services/proc v0.1.1-0.20261207075319-59fb966e9090
+	braid.services/proc v0.1.1-0.20261207110449-1005da0bf8dc
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 )

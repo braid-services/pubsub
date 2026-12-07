@@ -121,13 +121,17 @@ A subscription receives every event the topic takes after it, until its
 - **Enforced by:** `publish` sends each event to every subscriber; a
   relay hands on each event of its topic to every subscriber of its own
 - **Builds on:** proc's I01 (per-sender order), I02 (a process's last
-  message comes before its `Down`)
-- **Guards:** TestATopicByNameAndByPIDGetsTwoRelays,
-  TestEventsKeepTheirMetadata, TestRemoteSubscribersShareARelay, FuzzTopics
+  message comes before its `Down`), I38 (a watch that cannot go cuts the
+  peer's link: a relay its topic drops as unreachable gets its `Down`)
+- **Guards:** TestARelayItsTopicCannotReachEnds,
+  TestATopicByNameAndByPIDGetsTwoRelays, TestEventsKeepTheirMetadata,
+  TestRemoteSubscribersShareARelay, FuzzTopics
 - **FuzzTopics:** NoneMissed, checked in runs with no bound
 - **Broken on purpose:** `sendsToOne`, `publish` sending to one subscriber:
   TestATopicByNameAndByPIDGetsTwoRelays, TestEventsKeepTheirMetadata,
-  TestRemoteSubscribersShareARelay; FuzzTopics (NoneMissed, 1 s).
+  TestRemoteSubscribersShareARelay; FuzzTopics (NoneMissed, 1 s). proc
+  v0.1.0, whose watch that gets no link cuts nothing: the relay its topic
+  dropped waits with no `Down`, TestARelayItsTopicCannotReachEnds.
 
 ## I05 The Down ends the events, and says the topic's reason
 
@@ -226,8 +230,10 @@ gave up is gone, and a `Subscribe` that gave up takes nothing else.
   `Unsubscribe`, the latter naming its attempt, so that the topic removes
   the subscriber only if that `Subscribe` added it; the topic monitors its
   subscribers (`drop`)
-- **Builds on:** proc's I21 (a monitor fires once, when it is due)
-- **Guards:** TestARelayThatNoSubscribeReachedEnds,
+- **Builds on:** proc's I21 (a monitor fires once, when it is due), I38 (a
+  watch that cannot go cuts the peer's link)
+- **Guards:** TestARelayItsTopicCannotReachEnds,
+  TestARelayThatNoSubscribeReachedEnds,
   TestASecondSubscribeIsTheSameSubscription,
   TestASecondSubscribeThatGivesUpLeavesTheFirst,
   TestASubscribeThatGivesUpLeavesTheTopicNone,
@@ -245,6 +251,11 @@ gave up is gone, and a `Subscribe` that gave up takes nothing else.
   `cancelStays`: TestASecondSubscribeIsTheSameSubscription,
   TestNotifyTellsWhenTheFirstSubscriberComesAndTheLastLeaves,
   TestRemoteSubscribersShareARelay; FuzzTopics (Subscribers, 1 s).
+  proc v0.1.0, whose watch that gets no link cuts nothing:
+  TestARelayItsTopicCannotReachEnds; FuzzTopics (Subscribers, from 1 to
+  27 minutes on 4 CPUs of linux/amd64: a topic monitoring a relay joins a
+  dial begun in a partition, which fails after the heal, while the relay's
+  own link to the topic's node is up).
 
 ## I09 One relay per node and address, subscribed once, gone with its last subscriber
 

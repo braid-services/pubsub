@@ -73,7 +73,12 @@ once to each node. `relayFor` finds it by name, `"pubsub:"` and the
 topic's address, or starts it, so the subscribers of a node that address a
 topic the same way share one. The relay subscribes upstream when its first
 subscriber comes, and ends when its last one leaves (`drop`), or when its
-topic does, with the topic's reason, which its subscribers see.
+topic does, with the topic's reason, which its subscribers see. The topic
+monitors the relay as any subscriber and drops it on its `Down`; one that
+fires `noconnection` because the topic's node could not reach the relay's
+cuts the relay's link to it too (proc's I38), so the relay's monitor of
+the topic fires and the relay ends, rather than wait for events the topic
+no longer sends.
 
 The relay's first subscriber waits while the relay subscribes, within the
 deadline its call carries (`Msg.Context`): the relay gives up when that

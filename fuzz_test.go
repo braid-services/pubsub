@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -794,6 +795,7 @@ func (w *topicsWorld) check() {
 	defer w.mu.Unlock()
 	want := map[proc.PID]map[int]bool{} // live subscribers, by topic and relay
 	relayOf := map[proc.PID]*generation{}
+	liveOf := map[*generation][]string{} // the live subscriptions, said
 	for _, s := range w.subs {
 		for _, st := range s.streams {
 			g := w.genOf(st)
@@ -805,9 +807,12 @@ func (w *topicsWorld) check() {
 				want[st.from] = map[int]bool{}
 			}
 			want[st.from][s.id] = true
+			said := fmt.Sprintf("subscriber %d on %s", s.id, s.node)
 			if w.byPID[st.from] == nil {
 				relayOf[st.from] = g
+				said += fmt.Sprintf(" through %v, which has %d", st.from, inspected[st.from])
 			}
+			liveOf[g] = append(liveOf[g], said)
 		}
 	}
 	for _, g := range w.slots {
@@ -825,7 +830,7 @@ func (w *topicsWorld) check() {
 		case !ok:
 			w.broke("Subscribers: topic %d does not run", g.id)
 		case got != n:
-			w.broke("Subscribers: topic %d has %d subscribers, %d live", g.id, got, n)
+			w.broke("Subscribers: topic %d has %d subscribers, %d live: %s", g.id, got, n, strings.Join(liveOf[g], "; "))
 		}
 		if d := w.demand[g.pid]; (len(d) > 0 && d[len(d)-1]) != (got > 0) {
 			w.broke("Demand: topic %d last notified %v, with %d subscribers", g.id, d, got)
