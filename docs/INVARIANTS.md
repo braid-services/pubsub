@@ -138,8 +138,9 @@ A subscription receives every event the topic takes after it, until its
 ## I05 The Down ends the events, and says the topic's reason
 
 The `Down` with the subscription's `Ref` is the last message from its
-`From`, and its reason is the topic's, an owned topic's being its
-owner's, or `noconnection`.
+`From`, and its reason is the topic's, an owned topic's being its owner's,
+or `noconnection`; or, through a relay, `normal` when the subscription
+ended under another `Ref`, which ended the relay.
 
 - **Enforced by:** `subscribe` monitors before it calls, and by PID: a
   `Name` of its node looked up with `Whereis`, one of another node with a
@@ -176,16 +177,17 @@ owner's, or `noconnection`.
 ## I06 Subscribe fails with the sentinel that says why
 
 `Subscribe` fails with `proc.ErrNoProc` for a topic no process is,
-`proc.ErrNoConnection` for a node it cannot reach, `proc.ErrType` for a
-topic of another type, or its ctx's error; through a relay too, and a
-relay that ended before it answered is tried again.
+`proc.ErrNoConnection` for a node it cannot reach or whose link is full,
+`proc.ErrType` for a topic of another type, or its ctx's error; through a
+relay too, and a relay that ended before it answered is tried again.
 
 - **Enforced by:** a relay answers with the sentinel its own call failed
-  with (`toRelay`), `ErrLinkBusy` and `ErrNodeStopped` among them; a topic
-  refuses a `Subscribe` of another type; a subscriber whose relay ended
-  unanswered starts another, told apart from one that answered
-  `ErrNoProc` for its topic by the `RemoteError`; a relay looks a name up
-  again when the process it found has ended
+  with (`toRelay`), `ErrNodeStopped` among them, and `ErrNoConnection` for
+  a full link too, as proc's `LinkError` is one; a topic refuses a
+  `Subscribe` of another type; a subscriber whose relay ended unanswered
+  starts another, told apart from one that answered `ErrNoProc` for its
+  topic by the `RemoteError`; a relay looks a name up again when the
+  process it found has ended
 - **Builds on:** proc's I36 (an unanswered call fails with the sentinel)
 - **Guards:** TestARelayLooksUpANameAgainWhenItsHolderEnds,
   TestASubscriberOfAnyMessageTakesATopicOfOneType,

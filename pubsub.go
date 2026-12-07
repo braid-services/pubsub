@@ -75,9 +75,9 @@ type Subscription struct {
 // p's mailbox, and those published after them follow, as messages from
 // s.From. p's mailbox must accept E, and t must publish E: a topic of
 // another type refuses with proc.ErrType before it sends anything. A second
-// Subscribe to the same topic is the same subscription, under a new Ref:
-// Cancel under either ends it, and the other Ref's monitor stays until it is
-// cancelled too.
+// Subscribe through the same address is the same subscription, under a new
+// Ref: Cancel under either ends it, and the other Ref's monitor stays until
+// it is cancelled too.
 //
 // ctx bounds the whole of it, and its deadline, for a topic of another node,
 // the relay's own subscription to the topic too, when p is the relay's

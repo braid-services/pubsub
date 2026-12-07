@@ -69,12 +69,12 @@ when it is a send.
 `topic.Subscribe(ctx, p)` subscribes `p`, from inside its handler. When it
 returns, the events the topic kept are in `p`'s mailbox, and everything
 published after them follows: nothing is missed between the two, and
-nothing arrives twice. Events are plain messages from `sub.From`, so
-`p`'s mailbox must accept `E`; `Subscribe` fails with `proc.ErrType`
-when it does not, or when the topic publishes another concrete type,
-before the topic sends anything (a topic or subscriber whose `E` is an
-interface is not checked). A second `Subscribe` to the same topic is the
-same subscription, which still gets each event once, under a new `Ref`.
+nothing arrives twice. Events are plain messages from `sub.From`, so `p`'s
+mailbox must accept `E`; `Subscribe` fails with `proc.ErrType` when it
+does not, or when the topic publishes another concrete type, before the
+topic sends anything (a topic or subscriber whose `E` is an interface is
+not checked). A second `Subscribe` through the same address is the same
+subscription, which still gets each event once, under a new `Ref`.
 
 | When | The subscriber |
 | --- | --- |
@@ -168,7 +168,8 @@ topic.
   in the order the topic took them, with the metadata it was published
   with.
 - The `Down` with `sub.Ref` is the last message from `sub.From`, and its
-  reason is the topic's, or `noconnection`.
+  reason is the topic's, or `noconnection`; or, through a relay, `normal`
+  when the subscription was cancelled under another `Ref`.
 - A `Subscribe` that fails says why with proc's sentinel errors, and
   leaves no `Down` behind; one that gave up leaves the topic no subscriber
   it added.

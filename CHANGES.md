@@ -73,9 +73,9 @@ fuzzer written for it, found. To move:
   cannot go cuts the relay's link to the topic's node (proc v0.1.1's
   I38). In v0.17.0 the relay went on, its link to the topic up, waiting
   for events the topic no longer sent.
-- Through a relay, `Subscribe` fails with `proc.ErrLinkBusy`,
-  `proc.ErrNodeStopped` and `context.Canceled` as sentinels too; in
-  v0.17.0 they came wrapped, as text `errors.Is` does not match.
+- Through a relay, `Subscribe` fails with `proc.ErrNodeStopped` and
+  `context.Canceled` as sentinels too; in v0.17.0 they came wrapped, as
+  text `errors.Is` does not match.
 - A topic whose `E` is an interface takes none of `braid.pubsub.v1`'s
   messages as an event; v0.17.0 published a `Demand` or a `Subscribed`
   sent to it.
