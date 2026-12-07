@@ -1,0 +1,59 @@
+// braid.pubsub.v1 is what braid.services/pubsub's topics are called with,
+// and what they tell the process that asked to be notified.
+syntax = "proto3";
+
+package braid.pubsub.v1;
+
+import "braid/proc/v1/proc.proto";
+
+option go_package = "braid.services/pubsub/proto/braid/pubsub/v1;pubsubv1";
+
+// Subscribe, as a call, adds the caller to a topic. The topic sends it the
+// events it keeps first, then answers with Subscribed; every event published
+// after that follows, in order. A relay that has to subscribe to its topic
+// first does so within the call's deadline.
+message Subscribe {
+  // The full name of the message type the caller takes, or empty for any.
+  // A topic of another type answers with proc's ErrType, and adds nothing.
+  string type = 1;
+  // A number the caller gives this Subscribe, for an Unsubscribe it sends
+  // if it gives up waiting to name.
+  uint64 attempt = 2;
+}
+
+// Subscribed answers Subscribe.
+message Subscribed {
+  // The process the events come from: the topic, or the relay on the
+  // subscriber's node that stands in for a topic of another node.
+  braid.proc.v1.PID from = 1;
+  // How many of the last events the topic keeps, for a relay to keep as many.
+  uint32 buffer = 2;
+  // The full name of the message type the topic publishes, or empty when
+  // its events are of an interface type: for a relay to check its own
+  // subscribers' Subscribe with.
+  string type = 3;
+}
+
+// Lookup, as a call, asks the process holding a name for its PID, which
+// Found answers with: a relay subscribing to a name of another node
+// monitors and calls that PID, so that both reach one process.
+message Lookup {}
+
+// Found answers Lookup.
+message Found {
+  braid.proc.v1.PID from = 1;
+}
+
+// Unsubscribe, sent, removes the sender from a topic.
+message Unsubscribe {
+  // When set, the Subscribe the sender gave up on: the topic removes the
+  // sender only if that Subscribe added it, so that an earlier subscription
+  // stays.
+  uint64 attempt = 1;
+}
+
+// Demand tells the process a topic notifies whether anyone subscribes: it
+// is sent when the first subscriber comes and when the last one leaves.
+message Demand {
+  bool subscribed = 1;
+}

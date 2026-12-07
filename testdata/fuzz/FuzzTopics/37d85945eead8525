@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("7 L{9x2$+22'+\xd2xx8#A 9A070#0A7")

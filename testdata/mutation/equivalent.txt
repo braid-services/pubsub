@@ -1,0 +1,19 @@
+# Mutants of the package that scripts/mutate.sh reports as living and that
+# are equivalent: nothing observable changes, or only which of the errors
+# the package's contract allows comes back. One a line, "key  why it is
+# equivalent", the key as the script prints it: the first 16 hex digits of
+# the SHA-1 of the file's name, the lines the mutant changes with two lines
+# around them, and the lines that replace them, with no line numbers. A
+# mutant whose hash an earlier one in the same file has, in line order,
+# gets "-n" appended, n counting from 2. An edit to those lines makes a new
+# key, and the survivor is judged again. The script never removes a defer
+# or go statement, a :=, a send or a return, or a statement directly in a
+# select case, but it empties a whole branch, those included. gremlins'
+# equivalent mutants are marked on their line instead: //nomutant:<type>
+# <reason>.
+
+# A done ctx fails the next attempt at once, with its own error, which
+# Subscribe may return as well as ErrNoProc (I06): each check only spares
+# that attempt's relay or Lookup.
+fc076646897e0588  pubsub.go Subscribe: the relay's ended unanswered, ctx done: the next relay's call fails with ctx's error
+9f011e80b662bcb0  pubsub.go subscribe: the process looked up ended, ctx done: the next Lookup fails with ctx's error

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("000A2b7b7A9C1C10070C281B&C1C2B7b08001Z\xc4b 12! ")

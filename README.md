@@ -1,11 +1,209 @@
+<p align="center"><img src="https://raw.githubusercontent.com/braid-services/.github/main/braid.svg" alt="" width="100%"></p>
+
 # pubsub
 
-Publish/subscribe for [braid.services/proc](https://github.com/braid-services/proc),
-package `pubsub`: topics a process publishes to and any node subscribes
-to, the last few events kept for whoever comes late, and each event sent
-once to each node.
+[![CI](https://github.com/braid-services/pubsub/actions/workflows/ci.yml/badge.svg)](https://github.com/braid-services/pubsub/actions/workflows/ci.yml)
+[![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/braid-services/pubsub/actions/workflows/ci.yml)
 
-It is being ported from
-[floatdrop/grpcproc](https://github.com/floatdrop/grpcproc)'s pubsub
-package. Nothing here is usable yet; [PLAN.md](PLAN.md) says what comes
-and in what order.
+Publish/subscribe for [braid.services/proc](https://github.com/braid-services/proc):
+topics a process publishes to and any node subscribes to, the last few
+events kept for whoever comes late, and each event sent once to each node.
+A topic is a process, so it has a PID, a name, an exit reason and an
+inspect map. It uses only proc's public API.
+
+```sh
+go get braid.services/pubsub
+```
+
+Go 1.27.1 or later, as for proc.
+
+**Pre-1.0.** Until 1.0 a minor release may change the API and the wire;
+[CHANGES.md](CHANGES.md) says what changed and how to move, from
+floatdrop/grpcproc v0.17.0's `pubsub` package included.
+
+```go
+// the publisher owns the topic: it ends when the publisher does
+placed, err := pubsub.SpawnOwned[*orderspb.Placed](p, pubsub.Config{Buffer: 100}, proc.WithName("placed"))
+err = placed.Publish(ctx, p, &orderspb.Placed{Id: id})
+
+// a process on any node subscribes by the topic's name
+sub, err := pubsub.Named[*orderspb.Placed]("orders", "placed").Subscribe(ctx, p)
+for {
+	m, err := p.Receive()
+	// an event is a message from sub.From; the Down with sub.Ref is the end of them
+}
+```
+
+The package's [example](https://pkg.go.dev/braid.services/pubsub#example-package)
+runs a topic of stock levels on one node and a dashboard subscribed from
+another.
+
+## Topics
+
+| Spawned with | The topic |
+| --- | --- |
+| `pubsub.SpawnOwned[E](p, cfg, opts…)` | is linked to `p`: it ends when `p` does, with `p`'s reason, which its subscribers receive in their `Down` |
+| `pubsub.Spawn[E](node, cfg, opts…)` | is the node's, whoever publishes to it: it lasts until it is asked to exit or the node stops |
+
+`opts` are `proc.SpawnOption`s: a name, a label (`pubsub.topic` by
+default). `Config.Buffer` is how many of the last events the topic keeps
+for a new subscriber; zero keeps none.
+
+`Topic[E]` is an address that carries the event type, as `proc.Addr[M]`
+carries a mailbox's: `pubsub.Named[E](node, name)` reaches a topic by its
+name, `pubsub.TopicOf[E](target)` by its PID or `Name`, and `topic.Addr()`
+is its process, to monitor, link to or ask to exit. A topic whose `E` is
+an interface, `proto.Message` say, takes any message of it, but those of
+`braid.pubsub.v1`, pubsub's own.
+
+`topic.Publish(ctx, from, e)` is a send to the topic, from the `Node` or
+a `Process`, as `Addr.Send` is. The topic sends each event on in the order
+it received them, with the metadata it was published with, trace context
+included. A call to `topic.Addr()` publishes too, and is answered with
+`emptypb.Empty` once the event is sent on. A message that is not an `E`
+is answered with `proc.ErrType` when it is a call, and logged and dropped
+when it is a send.
+
+## Subscribing
+
+`topic.Subscribe(ctx, p)` subscribes `p`, from inside its handler. When it
+returns, the events the topic kept are in `p`'s mailbox, and everything
+published after them follows: nothing is missed between the two, and
+nothing arrives twice. Events are plain messages from `sub.From`, so
+`p`'s mailbox must accept `E`; `Subscribe` fails with `proc.ErrType`
+when it does not, or when the topic publishes another concrete type,
+before the topic sends anything (a topic or subscriber whose `E` is an
+interface is not checked). A second `Subscribe` to the same topic is the
+same subscription, which still gets each event once, under a new `Ref`.
+
+| When | The subscriber |
+| --- | --- |
+| the topic exits | receives the `Down` with `sub.Ref`, with the topic's reason: an owned topic's is its owner's |
+| the topic's node becomes unreachable | receives that `Down` with `noconnection` |
+| it calls `sub.Cancel(p)` | stops monitoring the topic, so that no `Down` with `sub.Ref` is received, not even one in its mailbox already, and tells the topic to send no more; events in its mailbox stay, and those the topic sent before it heard follow |
+| it exits | is forgotten: the topic monitors its subscribers |
+
+A subscriber that should end with the topic, rather than be told, links
+to it as well: `p.Link(topic.Addr())`.
+
+`ctx` bounds the whole of `Subscribe`. If it ends first, `Subscribe` tells
+the topic to forget `p`, if this `Subscribe` added it, in case the request
+reached it all the same; events sent before that may still reach `p`, and
+an earlier subscription stays. A `Subscribe` that fails leaves no `Down`
+in `p`'s mailbox. A topic that does not exist is `proc.ErrNoProc`, a node
+that cannot be reached `proc.ErrNoConnection`, as for a call. A global
+name is refused: it is looked up at each send, so the subscription's call
+and its monitor could reach two processes.
+
+## Demand
+
+`Config.Notify` names a process the topic tells whether anyone listens: a
+`*pubsubv1.Demand` with `Subscribed` true when the first subscriber comes,
+and false when the last one leaves, by `Cancel` or by exiting. It carries
+no metadata. A producer whose events are costly to make makes them only
+while someone wants them:
+
+```go
+topic, err := pubsub.SpawnOwned[*pricespb.Quote](p, pubsub.Config{Notify: p.PID()})
+…
+if d, ok := m.Body.(*pubsubv1.Demand); ok {
+	polling = d.GetSubscribed()
+}
+```
+
+The `Demand` is a message like any other, so the notified process's
+mailbox must accept it: `proto.Message`, or an interface both types
+implement.
+
+## Across nodes
+
+A process that subscribes to a topic of another node does so through a
+relay on its own node, a process named after the topic's address
+(`pubsub:{stock@warehouse}`, labelled `pubsub.relay`), which the first
+such subscriber starts. The relay is a topic whose events are the upstream
+topic's, and it keeps as many as the upstream does, so the topic sends
+each event once to each node, however many subscribers the node has, and
+a later subscriber gets the kept events without a trip across the
+network. The subscribers of a node share each event, with each other and
+with the relay, which may keep it, as they do on the topic's node: none
+may change it.
+
+For a subscriber there, `sub.From` is the relay. The relay ends with the
+topic, for the topic's reason, which its subscribers see in their `Down`,
+and when its last subscriber leaves, after which the topic forgets it.
+
+The relay subscribes to the topic while its first subscriber waits,
+within that subscriber's deadline, which the call carries: give
+`Subscribe` a deadline, or the relay waits until the topic answers or its
+node becomes unreachable. A relay that addresses the topic by name asks
+the process holding it for its PID first, and monitors and calls that
+PID, so that both reach one process. A relay that fails ends, and the
+subscribers queued behind the first start another.
+
+## Inspecting
+
+Every topic and relay reports `subscribers`, `kept` and `published` in its
+inspect map, which `Node.Inspect` returns, and a relay its `upstream`
+topic.
+
+## Limits
+
+- Delivery is at most once, and in order from one sender, as for any
+  message. A bound on a subscriber's mailbox or on a link may refuse an
+  event, which is then missed with no `Down`. A subscriber that must not
+  miss an event needs acknowledgements built above this.
+- Nothing pushes back on a publisher: a subscriber slower than its topic
+  has a mailbox that grows, as any process's does, up to its bound.
+- A node's topic that a supervisor restarts comes back with no
+  subscribers. They receive a `Down`, and subscribe again.
+- A topic addressed by its name and by its PID gets two relays on a node,
+  one for each.
+- A topic is for an application's events between processes. What happens
+  on the node itself, spawns, exits, links up and down, is proc's `Hooks`.
+
+## What is promised
+
+- When `Subscribe` returns, the events the topic kept are in the
+  subscriber's mailbox, and each event published after them follows, once,
+  in the order the topic took them, with the metadata it was published
+  with.
+- The `Down` with `sub.Ref` is the last message from `sub.From`, and its
+  reason is the topic's, or `noconnection`.
+- A `Subscribe` that fails says why with proc's sentinel errors, and
+  leaves no `Down` behind; one that gave up leaves the topic no subscriber
+  it added.
+- Once quiet, a topic's subscribers are its live subscriptions, and a
+  node has at most one relay for each address of a topic; a relay that a
+  `Subscribe` call reached ends when its last subscriber leaves.
+- A topic ends only when it is asked to exit or with its owner, and a
+  relay only with its topic or its last subscriber.
+- `Demand` alternates, true first.
+
+[docs/INVARIANTS.md](docs/INVARIANTS.md) has each, the code that keeps it,
+and the proc invariants it builds on.
+
+## How it is checked
+
+A fuzzer runs three nodes through topics spawned and ended, subscribers
+that subscribe by name or by PID with deadlines that may run out, cancels,
+partitions, kills and restarts, and slow topics and relays, and checks
+each promise above on what the subscribers received. Each bug of a list
+of those found in the code it was ported from, or that the checks were
+written to catch, put back into the code, must be caught by a test and
+found by the fuzzer. Coverage is 100%, and mutation testing runs every
+week. There is no model: proc's model checks the ordering underneath.
+
+## Documentation
+
+- [pkg.go.dev/braid.services/pubsub](https://pkg.go.dev/braid.services/pubsub):
+  the API, each identifier with its contract, and a runnable example.
+- [docs/DESIGN.md](docs/DESIGN.md): the relay, where the monitor goes, and
+  why there is no model.
+- [docs/INVARIANTS.md](docs/INVARIANTS.md): every promise, where the code
+  keeps it, and the tests that fail when it breaks.
+- [CHANGES.md](CHANGES.md): what changed, release by release.
+- [RELEASING.md](RELEASING.md): how a release is made.
+
+## License
+
+MIT: see [LICENSE](LICENSE).

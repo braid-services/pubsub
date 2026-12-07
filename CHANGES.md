@@ -1,0 +1,84 @@
+# Changes
+
+## v0.1.0 (2026-12-07)
+
+The first release of `braid.services/pubsub`: topics a braid.services/proc
+process publishes to and any node subscribes to, the last few events kept
+for whoever comes late, and each event sent once to each node, through a
+relay there.
+
+It is pre-1.0: a minor release may break the API or the wire, and its
+notes say how to move. It requires proc v0.1.1.
+
+```sh
+go get braid.services/pubsub@v0.1.0
+```
+
+[pkg.go.dev/braid.services/pubsub](https://pkg.go.dev/braid.services/pubsub)
+has the API, [docs/DESIGN.md](docs/DESIGN.md) why each part is as it is,
+and [docs/INVARIANTS.md](docs/INVARIANTS.md) what the package promises.
+
+### Moving from floatdrop/grpcproc v0.17.0
+
+The package is `github.com/floatdrop/grpcproc/pubsub` at v0.17.0, ported:
+the API is the same, and what changed is what a review of the port, and a
+fuzzer written for it, found. To move:
+
+- **Imports.** Import `braid.services/pubsub` for
+  `github.com/floatdrop/grpcproc/pubsub`,
+  `braid.services/pubsub/proto/braid/pubsub/v1` for its `pubsubv1`, and
+  braid.services/proc for grpcproc, whose own move its
+  [notes](https://github.com/braid-services/proc/blob/v0.1.1/CHANGES.md)
+  list.
+- **The wire.** Topics speak `braid.pubsub.v1`, not `grpcproc.pubsub.v1`,
+  so a `Demand` is a `*pubsubv1.Demand` of the new package. A node of
+  v0.17.0 shares no topic with a node of this one, as proc's own wire
+  changed.
+- **A global name is refused.** `Subscribe` to a topic addressed by a
+  `proc.Global` fails: a global name is looked up at each send, so the
+  subscription's monitor and its call could reach two processes. Address
+  the topic by its PID or its `Name`.
+- **`Cancel` takes back the `Down`.** In v0.17.0 a `Down` already in the
+  mailbox stayed there after `Cancel`; now none with the subscription's
+  `Ref` is received once `Cancel` returns (proc's `Demonitor`, I37). Code
+  that waited for that `Down` after cancelling stops waiting.
+- **`Demand` carries no metadata.** In v0.17.0 it carried that of the
+  subscriber's message the topic was handling.
+- **`Buffer` above `math.MaxInt32`** keeps `math.MaxInt32`, which the
+  wire holds; v0.17.0 sent a relay the number cut to 32 bits.
+
+### Fixed
+
+- A replayed event carries the metadata it was published with, and no
+  other; in v0.17.0 it also carried any key of the subscriber's
+  `Subscribe` call that it lacked.
+- `Subscribe` monitors the topic before it calls it, by PID, on its own
+  node too, so a topic that exits as it answers is a `Down` with its
+  reason, not `noproc`; a failed one still leaves no `Down`. A
+  relay subscribing by a name of another node asks the process holding it
+  for its PID first (`Lookup`), so that its monitor and its call reach one
+  process, and asks again if that process ends before its call.
+- A `Subscribe` that gives up removes from the topic only the subscriber
+  it added, not an earlier subscription of the same process.
+- A topic of another type refuses `Subscribe` with `ErrType` before it
+  sends anything; in v0.17.0 the subscriber found the type wrong after
+  the topic had added it.
+- A relay whose topic ends before it has handed on the kept events
+  answers its waiting subscribers, who get the events, then the `Down`;
+  in v0.17.0 they retried with those events left behind.
+- A relay that no `Subscribe` reached, its caller having given up first,
+  ends.
+- Through a relay, `Subscribe` fails with `proc.ErrLinkBusy`,
+  `proc.ErrNodeStopped` and `context.Canceled` as sentinels too; in
+  v0.17.0 they came wrapped, as text `errors.Is` does not match.
+- A topic whose `E` is an interface takes none of `braid.pubsub.v1`'s
+  messages as an event; v0.17.0 published a `Demand` or a `Subscribed`
+  sent to it.
+- A topic of `*dynamicpb.Message` starts; v0.17.0 panicked on its type's
+  name.
+
+### What is not in it
+
+- The pointer to `node.Subscribe` for what happens on a node: proc has
+  none, and its `Hooks` are the node's tap.
+- `grpcprocctl inspect`: a topic's inspect map is `Node.Inspect`'s.
