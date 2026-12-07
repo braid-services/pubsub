@@ -8,8 +8,7 @@ subscribes to, the last few events kept for whoever comes late, and each
 event sent once to each node, through a relay there.
 
 It is ported from floatdrop/grpcproc v0.17.0's pubsub package; grpcproc
-is frozen: nothing is fixed there. `PLAN.md` says what comes and in what
-order, until v0.1.0.
+is frozen: nothing is fixed there.
 
 The package: `doc.go` (the package doc), `pubsub.go` (`Config`,
 `Topic`, `Subscribe` and `Subscription`, the call and monitor a
