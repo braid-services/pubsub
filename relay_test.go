@@ -94,24 +94,20 @@ func TestATopicByNameAndByPIDGetsTwoRelays(t *testing.T) {
 }
 
 // slowRelay holds a relay for a second on each event it takes from its topic.
-type slowRelay struct{ proc.NopHooks }
-
-func (slowRelay) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+var slowRelay = proc.Hooks{OnReceive: func(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	if r.Label == "pubsub.relay" && r.From.Node == "a" && r.Body != nil {
 		time.Sleep(time.Second)
 	}
 	return md, nil
-}
+}}
 
 // slowEvents holds a topic for a while on each event it sends.
-type slowEvents struct{ proc.NopHooks }
-
-func (slowEvents) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+var slowEvents = proc.Hooks{OnSend: func(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	if _, ok := s.Body.(*wrapperspb.Int64Value); ok && s.FromLabel == "pubsub.topic" {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return md, nil
-}
+}}
 
 // Through a relay, as on the topic's own node, the events the topic keeps
 // are in the subscriber's mailbox when Subscribe returns: the relay's first
@@ -124,7 +120,7 @@ func TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns(t *testing.T) {
 		// is slow to send them, so they reach the relay before its answer
 		// only if the topic sent them first.
 		slow := proctest.WithConfig(func(name string, cfg *proc.Config) {
-			cfg.Hooks = map[string]proc.Hooks{"a": slowEvents{}, "b": slowRelay{}}[name]
+			cfg.Hooks = map[string][]proc.Hooks{"a": {slowEvents}, "b": {slowRelay}}[name]
 		})
 		c := proctest.NewWith(t, []proctest.Option{slow}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
@@ -321,7 +317,6 @@ func TestSubscribersQueuedOnAFailedRelayStartAnother(t *testing.T) {
 // holdNote holds a relay's note to itself, which it sends once its topic
 // answered, for a second, after telling noting.
 type holdNote struct {
-	proc.NopHooks
 	noting chan<- struct{}
 }
 
@@ -342,7 +337,7 @@ func TestARelayAnswersItsSubscribersWhenItsTopicEndsFirst(t *testing.T) {
 		noting := make(chan struct{}, 1)
 		hold := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "b" {
-				cfg.Hooks = holdNote{noting: noting}
+				cfg.Hooks = []proc.Hooks{{OnSend: holdNote{noting: noting}.OnSend}}
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
@@ -383,7 +378,6 @@ func TestABufferAboveTheWiresIsTheMost(t *testing.T) {
 
 // holdRelay holds each message a relay sends for d.
 type holdRelay struct {
-	proc.NopHooks
 	d time.Duration
 }
 
@@ -402,7 +396,7 @@ func TestARelayMonitorsTheTopicItsCallReaches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hold := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "b" {
-				cfg.Hooks = holdRelay{d: time.Second}
+				cfg.Hooks = []proc.Hooks{{OnSend: holdRelay{d: time.Second}.OnSend}}
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
@@ -453,7 +447,7 @@ func TestARelayLooksUpANameAgainWhenItsHolderEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hold := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "b" {
-				cfg.Hooks = holdRelay{d: 400 * time.Millisecond}
+				cfg.Hooks = []proc.Hooks{{OnSend: holdRelay{d: 400 * time.Millisecond}.OnSend}}
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
@@ -490,7 +484,6 @@ func TestARelayLooksUpANameAgainWhenItsHolderEnds(t *testing.T) {
 
 // countSubscribes counts the Subscribe calls the topics of a node take.
 type countSubscribes struct {
-	proc.NopHooks
 	n *atomic.Int32
 }
 
@@ -509,7 +502,7 @@ func TestARelaySubscribesToItsTopicOnce(t *testing.T) {
 		var n atomic.Int32
 		count := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "a" {
-				cfg.Hooks = countSubscribes{n: &n}
+				cfg.Hooks = []proc.Hooks{{OnReceive: countSubscribes{n: &n}.OnReceive}}
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{count}, "a", "b")
@@ -565,14 +558,12 @@ func TestARelayOutlivesTheSubscribersThatLeave(t *testing.T) {
 
 // holdUpstream holds a relay's Subscribe to its topic for a second, and
 // slows the relay's taking of the topic's events, as slowRelay does.
-type holdUpstream struct{ slowRelay }
-
-func (holdUpstream) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+var holdUpstream = proc.Hooks{OnReceive: slowRelay.OnReceive, OnSend: func(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	if _, ok := s.Body.(*pubsubv1.Subscribe); ok && s.FromLabel == "pubsub.relay" {
 		time.Sleep(time.Second)
 	}
 	return md, nil
-}
+}}
 
 // A relay answers its subscribers on its own note alone: a Subscribed from
 // another process, ahead of the topic's kept events, answers none.
@@ -581,7 +572,7 @@ func TestARelayAnswersOnItsOwnNoteAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hold := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "b" {
-				cfg.Hooks = holdUpstream{}
+				cfg.Hooks = []proc.Hooks{holdUpstream}
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")

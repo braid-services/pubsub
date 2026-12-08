@@ -164,7 +164,7 @@ func newTopicsWorld(t *testing.T, ops []byte) *topicsWorld {
 		demand:  map[proc.PID][]bool{},
 	}
 	w.c = proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(name string, cfg *proc.Config) {
-		cfg.Hooks = topicsHooks{w: w, node: name}
+		cfg.Hooks = []proc.Hooks{topicsHooks{w: w, node: name}.hooks()}
 		if w.bounded {
 			cfg.MaxQueued = 8
 		}
@@ -606,7 +606,6 @@ func (w *topicsWorld) recorder(p *proc.Process[proto.Message]) error {
 // item a topic or relay takes, and each it sends, as long as its node's
 // slowness says.
 type topicsHooks struct {
-	proc.NopHooks
 	w    *topicsWorld
 	node string
 }
@@ -630,6 +629,11 @@ func (h topicsHooks) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, p
 		h.hold("send " + s.From.String())
 	}
 	return md, nil
+}
+
+// hooks are h's, for a node's Config.
+func (h topicsHooks) hooks() proc.Hooks {
+	return proc.Hooks{OnReceive: h.OnReceive, OnSend: h.OnSend}
 }
 
 // hold sleeps for a random time below the node's slowness, from the

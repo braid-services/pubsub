@@ -333,21 +333,19 @@ func TestSubscribeRefusesAGlobalName(t *testing.T) {
 }
 
 // slowSubscribe holds each Subscribe a topic takes for a second.
-type slowSubscribe struct{ proc.NopHooks }
-
-func (slowSubscribe) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+var slowSubscribe = proc.Hooks{OnReceive: func(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	if _, ok := r.Body.(*pubsubv1.Subscribe); ok && r.Label == "pubsub.topic" {
 		time.Sleep(time.Second)
 	}
 	return md, nil
-}
+}}
 
 // A second Subscribe that gives up leaves the subscription the first made:
 // the topic forgets only whom the one that gave up added.
 // Guards I02, I05, I08.
 func TestASecondSubscribeThatGivesUpLeavesTheFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		slow := proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = slowSubscribe{} })
+		slow := proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{slowSubscribe} })
 		a := proctest.NewWith(t, []proctest.Option{slow}, "a").Node("a")
 		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
 		second, got := make(chan error, 1), make(chan int64, 1)
@@ -384,14 +382,12 @@ func TestASecondSubscribeThatGivesUpLeavesTheFirst(t *testing.T) {
 
 // holdSubscribe holds a Subscribe a process of this node calls a relay with
 // for a second, so that one with a shorter deadline is never sent.
-type holdSubscribe struct{ proc.NopHooks }
-
-func (holdSubscribe) OnSend(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+var holdSubscribe = proc.Hooks{OnSend: func(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
 	if _, ok := s.Body.(*pubsubv1.Subscribe); ok && s.FromLabel != "pubsub.relay" {
 		time.Sleep(time.Second)
 	}
 	return md, nil
-}
+}}
 
 // A relay that no Subscribe reached, its caller having given up first,
 // ends.
@@ -400,7 +396,7 @@ func TestARelayThatNoSubscribeReachedEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hold := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "b" {
-				cfg.Hooks = holdSubscribe{}
+				cfg.Hooks = []proc.Hooks{holdSubscribe}
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
@@ -473,7 +469,7 @@ func TestCancelUnderBothRefsLeavesTheTopic(t *testing.T) {
 // Guards I08.
 func TestASubscribeThatGivesUpLeavesTheTopicNone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		slow := proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = slowSubscribe{} })
+		slow := proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{slowSubscribe} })
 		a := proctest.NewWith(t, []proctest.Option{slow}, "a").Node("a")
 		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
 		done := make(chan error, 1)
