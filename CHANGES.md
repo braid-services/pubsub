@@ -1,5 +1,32 @@
 # Changes
 
+## v0.2.0 (2026-12-08)
+
+For braid.services/proc v0.2.0, whose `Hooks` is a struct of funcs.
+pubsub's API and `braid.pubsub.v1` are v0.1.0's: nodes of v0.1.0 and
+v0.2.0 share topics.
+
+```sh
+go get braid.services/pubsub@v0.2.0
+```
+
+### Breaking
+
+- Requires braid.services/proc v0.2.1. proc v0.2.0 made `Hooks` a struct of funcs
+  and removed `NopHooks` and `JoinHooks`: code that implements proc's
+  `Hooks`, or uses either, moves as
+  [proc's notes](https://github.com/braid-services/proc/blob/v0.2.0/CHANGES.md#v020-2026-12-08)
+  say.
+
+### Fixed
+
+- The docs: a second `Subscribe` is the same subscription when it goes
+  through the same address; by name and by PID, a topic of another node
+  has two relays, and each event comes twice. Through a relay, a
+  subscription cancelled under another `Ref` ends with a `Down` whose
+  reason is `normal`. A full link reaches a subscriber through a relay as
+  `proc.ErrNoConnection`, never `proc.ErrLinkBusy`.
+
 ## v0.1.0 (2026-12-07)
 
 The first release of `braid.services/pubsub`: topics a braid.services/proc
