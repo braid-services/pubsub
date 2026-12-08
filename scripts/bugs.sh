@@ -7,10 +7,11 @@
 #                               which did
 #   scripts/bugs.sh fuzz [time] each bug: FuzzTopics breaks the promise the
 #                               bug must break, in one of 20 replays of the
-#                               tracked corpus, or else by fuzzing within
-#                               time (default 10m), in a copy of the tree
-#                               whose corpus passes 20 replays, each bug
-#                               from the tracked corpus alone
+#                               tracked corpus, or else, when they all pass,
+#                               by fuzzing within time (default 10m), in a
+#                               copy of the tree whose corpus passes 20
+#                               replays, each bug from the tracked corpus
+#                               alone
 #   scripts/bugs.sh list        the names of the bugs
 #
 # BUGS, a comma-separated list of names, puts only those back.
@@ -79,10 +80,11 @@ bug() {
   local start=$SECONDS
   if [ "$mode" = fuzz ]; then
     corpus # nothing the last bug's fuzzing found
-    # The corpus 20 times, then the fuzzer, unless the corpus broke the
-    # promise, or failed otherwise than by breaking another.
-    (cd "$tree" && go test -count=20 -failfast -run '^FuzzTopics$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
-    if ! grep -qE -- "$caught" "$tmp/$name.txt" && { ! grep -q -- '--- FAIL\|build failed\|setup failed' "$tmp/$name.txt" || grep -qE '\["[A-Za-z]+: ' "$tmp/$name.txt"; }; then
+    # The corpus 20 times, then the fuzzer if they all passed: it stops at
+    # the first input that fails. No -failfast: a later replay may break the
+    # bug's promise where an earlier one broke another.
+    (cd "$tree" && go test -count=20 -run '^FuzzTopics$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
+    if ! grep -q -- '--- FAIL\|build failed\|setup failed' "$tmp/$name.txt"; then
       (cd "$tree" && go test -run '^$' -fuzz '^FuzzTopics$' -fuzztime "$fuzztime" -overlay "$tmp/overlay.json" .) >>"$tmp/$name.txt" 2>&1
     fi
   else
