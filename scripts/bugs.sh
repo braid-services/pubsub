@@ -80,9 +80,9 @@ bug() {
   local start=$SECONDS
   if [ "$mode" = fuzz ]; then
     corpus # nothing the last bug's fuzzing found
-    # The corpus 20 times, then the fuzzer if they all passed: it stops at
-    # the first input that fails. No -failfast: a later replay may break the
-    # bug's promise where an earlier one broke another.
+    # The corpus 20 times, every replay run, so that any one may break the
+    # bug's promise; then the fuzzer if they all passed, as it stops at the
+    # first input that fails.
     (cd "$tree" && go test -count=20 -run '^FuzzTopics$' -overlay "$tmp/overlay.json" .) >"$tmp/$name.txt" 2>&1
     if ! grep -q -- '--- FAIL\|build failed\|setup failed' "$tmp/$name.txt"; then
       (cd "$tree" && go test -run '^$' -fuzz '^FuzzTopics$' -fuzztime "$fuzztime" -overlay "$tmp/overlay.json" .) >>"$tmp/$name.txt" 2>&1
