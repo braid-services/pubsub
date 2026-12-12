@@ -15,7 +15,7 @@ The package: `doc.go` (the package doc), `pubsub.go` (`Config`,
 subscription makes, `subscribe`), `topic.go` (`Spawn`, `SpawnOwned`,
 `relayFor`, and the process of a topic or a relay: `topic`, `handle`,
 its `subscribe`, `drop`, `publish`, `inspect`). `proto/braid/pubsub/v1`
-is the wire, and `third_party/braid/proc/v1/proc.proto` a copy of the
+is the wire, and `third_party/braid/proc/v1/pid.proto` a copy of the
 proc it imports for the PID. Tests are grouped by behaviour, in files
 named for it, with the helpers in `helpers_test.go`; events in tests are
 `*wrapperspb.Int64Value`, and a `*wrapperspb.StringValue` is of another
@@ -81,7 +81,7 @@ test -z "$(gofmt -l .)" && go vet ./... && golangci-lint run ./... \
 
 CI also checks, and so does a change that touches them before it is
 committed: that `buf lint` passes and `buf generate` changes no
-`.pb.go`, and that `third_party`'s `proc.proto` is that of the proc
+`.pb.go`, and that `third_party`'s `pid.proto` is that of the proc
 `go.mod` requires; coverage at 100%, which prints nothing when no
 statement is left unrun; and that each bug of `scripts/bugs.sh`, put
 back, fails a test:

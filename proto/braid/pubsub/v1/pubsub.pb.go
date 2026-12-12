@@ -334,7 +334,7 @@ var File_braid_pubsub_v1_pubsub_proto protoreflect.FileDescriptor
 
 const file_braid_pubsub_v1_pubsub_proto_rawDesc = "" +
 	"\n" +
-	"\x1cbraid/pubsub/v1/pubsub.proto\x12\x0fbraid.pubsub.v1\x1a\x18braid/proc/v1/proc.proto\"9\n" +
+	"\x1cbraid/pubsub/v1/pubsub.proto\x12\x0fbraid.pubsub.v1\x1a\x17braid/proc/v1/pid.proto\"9\n" +
 	"\tSubscribe\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x18\n" +
 	"\aattempt\x18\x02 \x01(\x04R\aattempt\"`\n" +

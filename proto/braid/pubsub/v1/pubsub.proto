@@ -4,7 +4,7 @@ syntax = "proto3";
 
 package braid.pubsub.v1;
 
-import "braid/proc/v1/proc.proto";
+import "braid/proc/v1/pid.proto";
 
 option go_package = "braid.services/pubsub/proto/braid/pubsub/v1;pubsubv1";
 
