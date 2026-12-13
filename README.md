@@ -196,6 +196,8 @@ week. There is no model: proc's model checks the ordering underneath.
 
 ## Documentation
 
+- The guide on braid.services:
+  [publish and subscribe](https://braid.services/docs/topics).
 - [pkg.go.dev/braid.services/pubsub](https://pkg.go.dev/braid.services/pubsub):
   the API, each identifier with its contract, and a runnable example.
 - [docs/DESIGN.md](docs/DESIGN.md): the relay, where the monitor goes, and
