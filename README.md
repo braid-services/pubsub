@@ -23,7 +23,7 @@ floatdrop/grpcproc v0.17.0's `pubsub` package included.
 
 ```go
 // the publisher owns the topic: it ends when the publisher does
-placed, err := pubsub.SpawnOwned[*orderspb.Placed](p, pubsub.Config{Buffer: 100}, proc.WithName("placed"))
+placed, err := pubsub.SpawnOwned[*orderspb.Placed](p, pubsub.Config{Name: "placed", Buffer: 100})
 err = placed.Publish(ctx, p, &orderspb.Placed{Id: id})
 
 // a process on any node subscribes by the topic's name
@@ -42,12 +42,13 @@ another.
 
 | Spawned with | The topic |
 | --- | --- |
-| `pubsub.SpawnOwned[E](p, cfg, opts…)` | is linked to `p`: it ends when `p` does, with `p`'s reason, which its subscribers receive in their `Down` |
-| `pubsub.Spawn[E](node, cfg, opts…)` | is the node's, whoever publishes to it: it lasts until it is asked to exit or the node stops |
+| `pubsub.SpawnOwned[E](p, cfg)` | is linked to `p`: it ends when `p` does, with `p`'s reason, which its subscribers receive in their `Down` |
+| `pubsub.Spawn[E](node, cfg)` | is the node's, whoever publishes to it: it lasts until it is asked to exit or the node stops |
 
-`opts` are `proc.SpawnOption`s: a name, a label (`pubsub.topic` by
-default). `Config.Buffer` is how many of the last events the topic keeps
-for a new subscriber; zero keeps none.
+`Config.Name` registers the topic on its node. `Config.Label` labels its
+process (`pubsub.topic` by default). `Config.Buffer` is how many of the
+last events it keeps for a new subscriber; zero keeps none. A topic's
+mailbox is unbounded so it cannot refuse cancellation under load.
 
 `Topic[E]` is an address that carries the event type, as `proc.Addr[M]`
 carries a mailbox's: `pubsub.Named[E](node, name)` reaches a topic by its
@@ -67,14 +68,20 @@ when it is a send.
 ## Subscribing
 
 `topic.Subscribe(ctx, p)` subscribes `p`, from inside its handler. When it
-returns, the events the topic kept are in `p`'s mailbox, and everything
-published after them follows: nothing is missed between the two, and
-nothing arrives twice. Events are plain messages from `sub.From`, so `p`'s
-mailbox must accept `E`; `Subscribe` fails with `proc.ErrType` when it
-does not, or when the topic publishes another concrete type, before the
-topic sends anything (a topic or subscriber whose `E` is an interface is
-not checked). A second `Subscribe` through the same address is the same
-subscription, which still gets each event once, under a new `Ref`.
+returns, a new subscriber has the events its sender kept in its mailbox,
+subject to the [delivery limits](#limits). On another node an existing
+relay replays its own buffer; events still on the way from the topic
+follow in order. Events are plain messages from `sub.From`, so `p`'s
+mailbox must accept them. `Subscribe` checks `E` against the type parameter
+of the process you pass. Pass the typed process for this check: `proc.Self`
+hides the mailbox type without changing what it accepts.
+A mismatch fails with `proc.ErrType`, as do different known concrete event
+types at the two ends. An interface or a type whose descriptor needs a
+value is not checked against the other end.
+
+A second `Subscribe` through the same address is the same subscription
+under a new `Ref`, with no second replay. `Cancel` under either ends it.
+Cancelling the other `Ref` later does not cancel a new subscription.
 
 | When | The subscriber |
 | --- | --- |
@@ -118,13 +125,13 @@ implement.
 ## Across nodes
 
 A process that subscribes to a topic of another node does so through a
-relay on its own node, a process named after the topic's address
-(`pubsub:{stock@warehouse}`, labelled `pubsub.relay`), which the first
-such subscriber starts. The relay is a topic whose events are the upstream
-topic's, and it keeps as many as the upstream does, so the topic sends
-each event once to each node, however many subscribers the node has, and
-a later subscriber gets the kept events without a trip across the
-network. The subscribers of a node share each event, with each other and
+relay on its own node, started by the first such subscriber. Reserve the
+`pubsub:` name prefix for relays. Their names use a digest of the topic's
+address; their label is `pubsub.relay`. A relay keeps as many events as
+its topic. The topic sends each event once per address to each node,
+however many subscribers the node has, and a later subscriber gets the
+relay's replay without a trip across the network.
+The subscribers of a node share each event, with each other and
 with the relay, which may keep it, as they do on the topic's node: none
 may change it.
 
@@ -140,6 +147,17 @@ the process holding it for its PID first, and monitors and calls that
 PID, so that both reach one process. A relay that fails ends, and the
 subscribers queued behind the first start another.
 
+Allow monitors in both directions, calls to the topic and sends to the
+relay in `proc.Policy`. A topic whose monitor of its relay is refused
+sends it `Dropped`: the relay ends with `noproc`, which its subscribers
+see in their `Down`. This notice travels as an event does: a full link
+or a policy refusing sends can drop it too.
+
+Register each event type in the receiving node's protobuf registry. A
+dynamic event may arrive as a generated Go message. Subscribe with a
+`proto.Message` mailbox for such events: `Subscribe` refuses a
+`*proc.Process[*dynamicpb.Message]` with `proc.ErrType`.
+
 ## Inspecting
 
 Every topic and relay reports `subscribers`, `kept` and `published` in its
@@ -152,6 +170,8 @@ topic.
   message. A bound on a subscriber's mailbox or on a link may refuse an
   event, which is then missed with no `Down`. A subscriber that must not
   miss an event needs acknowledgements built above this.
+- An event the receiving node cannot decode, including a replay of an
+  unregistered type, becomes a dead letter. `Subscribe` can still succeed.
 - Nothing pushes back on a publisher: a subscriber slower than its topic
   has a mailbox that grows, as any process's does, up to its bound.
 - A node's topic that a supervisor restarts comes back with no
@@ -163,13 +183,13 @@ topic.
 
 ## What is promised
 
-- When `Subscribe` returns, the events the topic kept are in the
-  subscriber's mailbox, and each event published after them follows, once,
-  in the order the topic took them, with the metadata it was published
-  with.
+- Subject to the [limits](#limits), a new subscriber has its sender's
+  replay when `Subscribe` returns: the topic's, or an existing relay's
+  own. Later events follow once, in order, with their original metadata.
 - The `Down` with `sub.Ref` is the last message from `sub.From`, and its
   reason is the topic's, or `noconnection`; or, through a relay, `normal`
-  when the subscription was cancelled under another `Ref`.
+  when cancellation under another `Ref` ended the relay, or `noproc`
+  when the topic told the relay it could not monitor it.
 - A `Subscribe` that fails says why with proc's sentinel errors, and
   leaves no `Down` behind; one that gave up leaves the topic no subscriber
   it added.
@@ -177,7 +197,7 @@ topic.
   node has at most one relay for each address of a topic; a relay that a
   `Subscribe` call reached ends when its last subscriber leaves.
 - A topic ends only when it is asked to exit or with its owner, and a
-  relay only with its topic or its last subscriber.
+  relay only with its upstream subscription or its last subscriber.
 - `Demand` alternates, true first.
 
 [docs/INVARIANTS.md](docs/INVARIANTS.md) has each, the code that keeps it,

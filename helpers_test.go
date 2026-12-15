@@ -155,9 +155,9 @@ func inspect(t *testing.T, n *proc.Node, pid proc.PID, key string) string {
 	return info[key]
 }
 
-func spawn(t *testing.T, n *proc.Node, cfg pubsub.Config, opts ...proc.SpawnOption) Events {
+func spawn(t *testing.T, n *proc.Node, cfg pubsub.Config) Events {
 	t.Helper()
-	topic, err := pubsub.Spawn[*wrapperspb.Int64Value](n, cfg, opts...)
+	topic, err := pubsub.Spawn[*wrapperspb.Int64Value](n, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +177,16 @@ func subscribeFrom[M, E proto.Message](t *testing.T, n *proc.Node, topic pubsub.
 		t.Fatal(err)
 	}
 	return within(t, done, "answer to Subscribe")
+}
+
+// findRelay finds a relay in a test that expects at most one.
+func findRelay(n *proc.Node) (proc.PID, bool) {
+	for _, p := range n.Processes() {
+		if p.Label == "pubsub.relay" {
+			return p.PID, true
+		}
+	}
+	return proc.PID{}, false
 }
 
 // slowTopic stands in for a topic registered as name on n. It answers a

@@ -62,23 +62,29 @@ back a `Down` already in the mailbox too (proc's I37), so a failed
 have reached the topic all the same, so it sends an `Unsubscribe` naming
 its attempt, the monitor's `Ref`: the topic removes the subscriber only if
 that `Subscribe` added it, and an earlier subscription of the same process
-stays. `Cancel` sends an `Unsubscribe` with no attempt, and demonitors
-first, so its `Down` is never received.
+stays. `Subscribed` returns the attempt that added the subscriber, even
+on a repeat call. `Cancel` demonitors its own `Ref` and sends that shared
+attempt in `Unsubscribe`, so an old `Ref` cannot end a later subscription.
+A topic's mailbox is unbounded so neither cleanup can be refused for lack
+of space.
 
 ## The relay
 
 A subscriber of another node goes through a relay on its own node: a
 topic whose events are its upstream topic's, so the topic sends each event
-once to each node. `relayFor` finds it by name, `"pubsub:"` and the
-topic's address, or starts it, so the subscribers of a node that address a
-topic the same way share one. The relay subscribes upstream when its first
+once per address to each node. `relayFor` finds it by name or starts it.
+It hashes the node and process names (quoted separately), incarnation
+and ID: either name can contain `@`, and their combination may exceed
+proc's name limit. The relay subscribes upstream when its first
 subscriber comes, and ends when its last one leaves (`drop`), or when its
 topic does, with the topic's reason, which its subscribers see. The topic
 monitors the relay as any subscriber and drops it on its `Down`; one that
 fires `noconnection` because the topic's node could not reach the relay's
 cuts the relay's link to it too (proc's I38), so the relay's monitor of
 the topic fires and the relay ends, rather than wait for events the topic
-no longer sends.
+no longer sends. A policy refusing the reverse monitor instead yields
+`noproc` without cutting the link. The topic sends `Dropped` to that PID;
+a relay takes this only from its own topic and ends with `noproc`.
 
 The relay's first subscriber waits while the relay subscribes, within the
 deadline its call carries (`Msg.Context`): the relay gives up when that
@@ -88,7 +94,9 @@ yet handed on. The relay sends itself a note, behind them, and answers its
 subscribers only once the note comes back (`answerWaiting`): until then a
 subscriber's events would arrive after its `Subscribe` returned. If the
 topic ends first, the relay answers the waiting subscribers before it
-ends: they have the events it handed on, and the `Down` follows.
+ends: they have the events it handed on, and the `Down` follows. Later
+subscribers get the relay's own replay without a trip to the topic. It
+may lag the topic's buffer by the events still on the way.
 
 A relay that fails to subscribe answers its first subscriber with the
 sentinel its own call failed with (`toRelay`): a reply carries only an

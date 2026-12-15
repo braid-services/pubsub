@@ -137,7 +137,7 @@ bug demandInherits Demand $topic 's/proc\.WithOnlyMetadata\(t\.p\.Context\(\), n
 # with the events it handed on.
 bug relayLeavesWaiters 'Strays|InOrder' $topic 's/\t\t\tt\.answerWaiting\(\)\n\t\t\treturn &proc\.ExitError/\t\t\treturn &proc.ExitError/'
 # An Unsubscribe that names an attempt removes the subscriber all the same.
-bug anyAttempt 'Subscribers|NoneMissed|DownLast' $topic 's/ok && \(body\.GetAttempt\(\) == 0 \|\| body\.GetAttempt\(\) == s\.attempt\)/ok \&\& (true || body.GetAttempt() == s.attempt)/'
+bug anyAttempt 'Subscribers|NoneMissed|DownLast' $topic 's/ok && body\.GetAttempt\(\) == s\.attempt/ok \&\& (true || body.GetAttempt() == s.attempt)/'
 # A relay monitors and calls a name of another node, which each looks up
 # as it arrives, so they may reach two processes.
 bug nameMonitor DownLast $pubsub 's/\t\tdefault:\n\t\t\tf, err := to\.Call\[\*pubsubv1\.Found\]\(ctx, p, &pubsubv1\.Lookup\{\}\)\n.*?\n\t\t\tto, lookedUp = proc\.AddrOf\[proto\.Message\]\(proc\.PIDFromProto\(f\.GetFrom\(\)\)\), true\n//s'
@@ -148,7 +148,7 @@ bug relayEndsNormal DownLast $topic 's/\t\t\treturn &proc\.ExitError\{Reason: m\
 # A Subscribe that fails keeps its monitor, whose Down comes.
 bug failKeepsMonitor DownLast $pubsub 's/\t\tp\.Demonitor\(ref\)\n\t\tif ctx\.Err/\t\tif ctx.Err/'
 # Cancel does not tell the topic.
-bug cancelStays 'Subscribers|Demand' $pubsub 's/\t_ = p\.SendTo\(s\.From, &pubsubv1\.Unsubscribe\{\}\)\n//'
+bug cancelStays 'Subscribers|Demand' $pubsub 's/\t_ = p\.SendTo\(s\.From, &pubsubv1\.Unsubscribe\{Attempt: s\.attempt\}\)\n//'
 # The last subscriber leaves with no Demand.
 bug noDemandOff Demand $topic 's/\tt\.demand\(false\)\n//'
 

@@ -1,9 +1,11 @@
 package pubsub
 
 import (
+	"cmp"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math"
-	"slices"
 	"strconv"
 
 	"google.golang.org/protobuf/proto"
@@ -15,17 +17,17 @@ import (
 
 // Spawn starts a topic of E on n. It lasts until it is asked to exit or n
 // stops: a bus for the whole node, whoever publishes to it.
-func Spawn[E proto.Message](n *proc.Node, cfg Config, opts ...proc.SpawnOption) (Topic[E], error) {
+func Spawn[E proto.Message](n *proc.Node, cfg Config) (Topic[E], error) {
 	t := newTopic[E](cfg)
-	a, err := n.Spawn(t.run, t.options(opts)...)
+	a, err := n.Spawn(t.run, t.options()...)
 	return Topic[E]{a}, err
 }
 
 // SpawnOwned starts a topic of E owned by p: linked to p, it ends when p
 // does, with p's reason, which its subscribers receive in their Down.
-func SpawnOwned[E, M proto.Message](p *proc.Process[M], cfg Config, opts ...proc.SpawnOption) (Topic[E], error) {
+func SpawnOwned[E, M proto.Message](p *proc.Process[M], cfg Config) (Topic[E], error) {
 	t := newTopic[E](cfg)
-	a, err := p.Spawn(t.run, t.options(append(slices.Clip(opts), proc.LinkParent()))...)
+	a, err := p.Spawn(t.run, append(t.options(), proc.LinkParent())...)
 	return Topic[E]{a}, err
 }
 
@@ -33,14 +35,17 @@ func SpawnOwned[E, M proto.Message](p *proc.Process[M], cfg Config, opts ...proc
 // named after the topic's address, so every subscriber on n that addresses
 // the topic the same way finds the same relay.
 func relayFor(n *proc.Node, of proc.Addr[proto.Message]) (proc.PID, error) {
-	name := "pubsub:" + of.String()
+	// Quote both names: either may contain @. The digest fits proc's name limit.
+	pid := of.PID()
+	key := fmt.Appendf(nil, "%q:%q:%d:%d", pid.Node, of.Name(), pid.Incarnation, pid.ID)
+	name := fmt.Sprintf("pubsub:%x", sha256.Sum256(key))
 	for {
 		if pid, ok := n.Whereis(name); ok {
 			return pid, nil
 		}
-		t := &topic{label: "pubsub.relay", up: &upstream{addr: of}}
+		t := &topic{cfg: Config{Name: name, Label: "pubsub.relay"}, up: &upstream{addr: of}}
 		t.isEvent = func(m proc.Msg[proto.Message]) bool { return m.From == t.up.sub.From }
-		a, err := n.Spawn(t.run, t.options([]proc.SpawnOption{proc.WithName(name)})...)
+		a, err := n.Spawn(t.run, t.options()...)
 		if !errors.Is(err, proc.ErrNameTaken) {
 			return a.PID(), err
 		}
@@ -52,7 +57,6 @@ func relayFor(n *proc.Node, of proc.Addr[proto.Message]) (proc.PID, error) {
 // topic whose events are those of its upstream topic, on another node.
 type topic struct {
 	cfg     Config
-	label   string
 	typ     string // the full name of the events' type, or ""
 	isEvent func(proc.Msg[proto.Message]) bool
 	up      *upstream // a relay's
@@ -92,9 +96,8 @@ var errDone = errors.New("pubsub: done")
 func newTopic[E proto.Message](cfg Config) *topic {
 	cfg.Buffer = min(max(cfg.Buffer, 0), math.MaxInt32) // as the wire's uint32 holds
 	return &topic{
-		cfg:   cfg,
-		label: "pubsub.topic",
-		typ:   typeName[E](),
+		cfg: cfg,
+		typ: typeName[E](),
 		// pubsub's own messages are no topic's events, of proto.Message too.
 		isEvent: func(m proc.Msg[proto.Message]) bool {
 			_, ok := m.Body.(E)
@@ -103,10 +106,13 @@ func newTopic[E proto.Message](cfg Config) *topic {
 	}
 }
 
-// options puts the topic's label before opts, which can replace it, and its
-// inspection after them.
-func (t *topic) options(opts []proc.SpawnOption) []proc.SpawnOption {
-	return append(append([]proc.SpawnOption{proc.WithLabel(t.label)}, opts...), proc.WithInspect(t.inspect))
+// The mailbox must be unbounded: an Unsubscribe cannot be a dead letter.
+func (t *topic) options() []proc.SpawnOption {
+	return []proc.SpawnOption{
+		proc.WithName(t.cfg.Name),
+		proc.WithLabel(cmp.Or(t.cfg.Label, "pubsub.topic")),
+		proc.WithInspect(t.inspect),
+	}
 }
 
 func (t *topic) run(p *proc.Process[proto.Message]) error {
@@ -134,8 +140,10 @@ func (t *topic) handle(m proc.Msg[proto.Message]) error {
 			t.answerWaiting()
 			return &proc.ExitError{Reason: m.Down.Reason}
 		}
-		// A subscriber's: the monitor of one that unsubscribed was taken
-		// back, and sends none (proc's I37).
+		// A peer may refuse just the monitor, leaving the relay alive.
+		if m.Down.Reason == proc.ReasonNoProc && m.Down.PID.Node != t.p.PID().Node {
+			_ = t.p.SendTo(m.Down.PID, &pubsubv1.Dropped{})
+		}
 		return t.drop(m.Down.PID)
 	}
 	// A topic traps no exits: no Exited reaches it, and the exit of the
@@ -155,8 +163,17 @@ func (t *topic) handle(m proc.Msg[proto.Message]) error {
 			_ = m.Reply(&pubsubv1.Found{From: t.p.PID().Proto()}, nil)
 		}
 		return nil
+	case *pubsubv1.Dropped:
+		if t.up != nil && m.From == t.up.sub.From {
+			t.answerWaiting()
+			return &proc.ExitError{Reason: proc.ReasonNoProc}
+		}
 	case *pubsubv1.Unsubscribe:
-		if s, ok := t.subs[m.From]; ok && (body.GetAttempt() == 0 || body.GetAttempt() == s.attempt) {
+		if m.IsCall() {
+			_ = m.Reply(nil, proc.ErrType)
+			return nil
+		}
+		if s, ok := t.subs[m.From]; ok && body.GetAttempt() == s.attempt {
 			t.p.Demonitor(s.ref)
 			return t.drop(m.From)
 		}
@@ -224,7 +241,7 @@ func (t *topic) subscribe(m proc.Msg[proto.Message]) error {
 		t.up.waiting = append(t.up.waiting, m)
 		return nil
 	}
-	_ = m.Reply(t.subscribed(), nil)
+	_ = m.Reply(t.subscribed(m.From), nil)
 	return nil
 }
 
@@ -233,7 +250,7 @@ func (t *topic) subscribe(m proc.Msg[proto.Message]) error {
 func (t *topic) answerWaiting() {
 	t.up.caughtUp = true
 	for _, w := range t.up.waiting {
-		_ = w.Reply(t.subscribed(), nil)
+		_ = w.Reply(t.subscribed(w.From), nil)
 	}
 	t.up.waiting = nil
 }
@@ -247,8 +264,13 @@ func (t *topic) demand(subscribed bool) {
 }
 
 // subscribed is the answer to a subscription.
-func (t *topic) subscribed() *pubsubv1.Subscribed {
-	return &pubsubv1.Subscribed{From: t.p.PID().Proto(), Buffer: uint32(t.cfg.Buffer), Type: t.typ}
+func (t *topic) subscribed(pid proc.PID) *pubsubv1.Subscribed {
+	return &pubsubv1.Subscribed{
+		From:    t.p.PID().Proto(),
+		Buffer:  uint32(t.cfg.Buffer),
+		Type:    t.typ,
+		Attempt: t.subs[pid].attempt,
+	}
 }
 
 // drop forgets a subscriber. A relay with none left ends: the topic sees it

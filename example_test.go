@@ -22,7 +22,7 @@ import (
 // a topic it owns. The topic keeps the last two levels for whoever
 // subscribes later, and ends when inventory does.
 func inventory(p *proc.Process[*wrapperspb.Int64Value]) error {
-	stock, err := pubsub.SpawnOwned[*wrapperspb.Int64Value](p, pubsub.Config{Buffer: 2}, proc.WithName("stock"))
+	stock, err := pubsub.SpawnOwned[*wrapperspb.Int64Value](p, pubsub.Config{Name: "stock", Buffer: 2})
 	if err != nil {
 		return err
 	}

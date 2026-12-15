@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	"braid.services/proc"
 	pubsubv1 "braid.services/pubsub/proto/braid/pubsub/v1"
@@ -14,10 +15,13 @@ import (
 
 // Config configures a topic.
 type Config struct {
-	// Buffer is how many of the last events the topic keeps. A new
-	// subscriber receives them before any event published after it
-	// subscribed. Zero keeps none, as does a negative Buffer; one above
-	// math.MaxInt32 keeps math.MaxInt32.
+	// Name registers the topic on its node. Empty leaves it unnamed.
+	Name string
+	// Label tags the topic's process. Empty selects "pubsub.topic".
+	Label string
+	// Buffer is how many of the last events the topic and each relay
+	// keep for new subscribers. Zero keeps none, as does a negative
+	// Buffer; one above math.MaxInt32 keeps math.MaxInt32.
 	Buffer int
 	// Notify, when set, is sent a *pubsubv1.Demand when the first
 	// subscriber comes and when the last one leaves: for a producer that
@@ -65,19 +69,28 @@ type Subscription struct {
 	From proc.PID
 	// Ref is the subscriber's monitor of From. The Down with Ref means no
 	// more events come: its reason is the topic's exit reason, or
-	// noconnection when the topic's node became unreachable; through a
-	// relay, normal when the subscription ended under another Ref, which
-	// ended the relay.
+	// noconnection when the topic's node became unreachable. A relay
+	// ends with noproc if told its topic could not monitor it, or normal
+	// when cancellation under another Ref ended the relay.
 	Ref proc.Ref
+
+	attempt uint64 // the Subscribe that added p, shared by all its Refs
 }
 
-// Subscribe subscribes p to t. When it returns, the events t keeps are in
-// p's mailbox, and those published after them follow, as messages from
-// s.From. p's mailbox must accept E, and t must publish E: a topic of
-// another type refuses with proc.ErrType before it sends anything. A second
-// Subscribe through the same address is the same subscription, under a new
-// Ref: Cancel under either ends it, and the other Ref's monitor stays until
-// it is cancelled too.
+// Subscribe subscribes p to t. On success a new subscriber has the events
+// its sender kept in its mailbox, unless a mailbox or link refused them.
+// An existing relay replays its own buffer: events still on the way from
+// t follow in order. A second Subscribe through the same address is the
+// same subscription, under a new Ref: Cancel under either ends it, and the
+// other Ref's monitor stays until it is cancelled too.
+//
+// Subscribe checks E against M and rejects mismatched known concrete
+// event types with proc.ErrType before replay. [proc.Self] hides the
+// mailbox type: the caller must ensure it accepts the events. Across
+// nodes, register each event type in the receiver's protobuf registry:
+// an event proc cannot decode is lost even if Subscribe succeeds.
+// For dynamic events use a proto.Message mailbox: Subscribe rejects
+// M = *dynamicpb.Message across nodes with proc.ErrType.
 //
 // ctx bounds the whole of it, and its deadline, for a topic of another node,
 // the relay's own subscription to the topic too, when p is the relay's
@@ -96,6 +109,9 @@ func (t Topic[E]) Subscribe[M proto.Message](ctx context.Context, p *proc.Proces
 		return Subscription{}, fmt.Errorf("pubsub: subscribe to %s: the address names no node, as a global name's, which is looked up at each send; subscribe by PID or Name", t)
 	}
 	relayed := t.addr.Node() != p.Node().ID().Name
+	if relayed && reflect.TypeFor[M]() == reflect.TypeFor[*dynamicpb.Message]() {
+		return Subscription{}, fmt.Errorf("pubsub: subscribe to %s: use a proto.Message mailbox for remote dynamic events: %w", t, proc.ErrType)
+	}
 	for {
 		to := t.addr
 		if relayed {
@@ -122,10 +138,12 @@ func (t Topic[E]) Subscribe[M proto.Message](ctx context.Context, p *proc.Proces
 // Cancel ends the subscription: p stops monitoring s.From, so that no Down
 // with s.Ref is received, not even one in p's mailbox already, and tells it
 // to send no more. Events already in p's mailbox stay there, and those
-// s.From sends before it takes the Unsubscribe follow.
+// s.From sends before it takes the Unsubscribe follow. An old Cancel
+// does not end a later subscription. Keep the Subscription returned by
+// Subscribe: From and Ref alone do not identify it for cancellation.
 func (s Subscription) Cancel[M proto.Message](p *proc.Process[M]) {
 	p.Demonitor(s.Ref)
-	_ = p.SendTo(s.From, &pubsubv1.Unsubscribe{})
+	_ = p.SendTo(s.From, &pubsubv1.Unsubscribe{Attempt: s.attempt})
 }
 
 // subscribe calls to, a topic or a relay, for events of type typ, and
@@ -159,7 +177,7 @@ func subscribe[M proto.Message](ctx context.Context, p *proc.Process[M], addr pr
 		ref := p.Monitor(to)
 		r, err := to.Call[*pubsubv1.Subscribed](ctx, p, &pubsubv1.Subscribe{Type: typ, Attempt: ref.ID})
 		if err == nil {
-			return Subscription{From: proc.PIDFromProto(r.GetFrom()), Ref: ref}, r, nil
+			return Subscription{From: proc.PIDFromProto(r.GetFrom()), Ref: ref, attempt: r.GetAttempt()}, r, nil
 		}
 		p.Demonitor(ref)
 		if ctx.Err() != nil {

@@ -32,6 +32,8 @@ message Subscribed {
   // its events are of an interface type: for a relay to check its own
   // subscribers' Subscribe with.
   string type = 3;
+  // The attempt that added the subscriber, shared by repeat calls.
+  uint64 attempt = 4;
 }
 
 // Lookup, as a call, asks the process holding a name for its PID, which
@@ -46,11 +48,13 @@ message Found {
 
 // Unsubscribe, sent, removes the sender from a topic.
 message Unsubscribe {
-  // When set, the Subscribe the sender gave up on: the topic removes the
-  // sender only if that Subscribe added it, so that an earlier subscription
-  // stays.
+  // The attempt from Subscribed, or the call's own if it gave up waiting.
+  // The topic removes the sender only if that attempt added it.
   uint64 attempt = 1;
 }
+
+// Dropped tells a relay its topic could not monitor it and stopped sending.
+message Dropped {}
 
 // Demand tells the process a topic notifies whether anyone subscribes: it
 // is sent when the first subscriber comes and when the last one leaves.

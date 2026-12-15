@@ -6,7 +6,7 @@
 // A topic owned by the process that publishes to it ends when that process
 // does, and its subscribers receive the reason in a Down:
 //
-//	placed, err := pubsub.SpawnOwned[*orderspb.Placed](p, pubsub.Config{Buffer: 100}, proc.WithName("placed"))
+//	placed, err := pubsub.SpawnOwned[*orderspb.Placed](p, pubsub.Config{Name: "placed", Buffer: 100})
 //	…
 //	err = placed.Publish(ctx, p, &orderspb.Placed{Id: id})
 //
@@ -30,6 +30,11 @@
 // the topic's node they share it with each other, the topic, and a
 // publisher there; on another, with each other and the relay, which keeps
 // it for later subscribers.
+//
+// A relay replays its own buffer to later subscribers. Events still on the
+// way from its topic follow in order. Across nodes, allow monitors both
+// ways, calls to the topic and sends to the relay. The receiving node's
+// protobuf registry determines the Go type of a remote event.
 //
 // Events are delivered as proc delivers any message: at most once, and in
 // order from one sender, so in the order the topic received them. A bound

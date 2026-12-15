@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -29,9 +30,10 @@ import (
 // the links in one run of four: topics spawned, by a node or owned, and
 // ended; events published, numbered by each topic's one publisher;
 // subscribers spawned, on the topic's node or another, subscribing by name
-// or by PID, with deadlines that may run out midway, then cancelling or
-// exiting; partitions, kills, stops and restarts; waits; and topics and
-// relays slow to take what reaches them, and to send. Then it heals the
+// or by PID, with deadlines that may run out midway, then cancelling,
+// resubscribing, cancelling an old handle or exiting; partitions, kills,
+// stops and restarts; waits; and topics and relays slow to take what
+// reaches them, and to send. Then it heals the
 // cluster, lets it go quiet, and checks what each subscriber received, each
 // topic's and relay's subscribers, and the demand each topic notified,
 // against what the package promises. synctest fails a run that leaves a
@@ -40,15 +42,18 @@ import (
 func FuzzTopics(f *testing.F) {
 	for _, seed := range [][]byte{
 		{},
-		{0, 0, 24, 1, 0, 2, 1, 3, 0, 1, 2, 11, 20},                               // a topic, a subscriber through a relay
-		{0, 0, 24, 1, 4, 2, 0, 2, 1, 2, 1, 3, 0, 3, 1, 3, 2, 1, 0, 4, 1, 11, 20}, // three subscribers, one cancels
-		{0, 0, 30, 1, 2, 2, 1, 3, 0, 6, 0, 11, 20},                               // an owned topic ends
-		{0, 0, 24, 2, 1, 3, 0, 1, 0, 7, 3, 1, 0, 8, 3, 11, 30},                   // a partition
-		{0, 0, 24, 2, 1, 3, 0, 9, 0, 10, 0, 0, 24, 3, 0, 11, 40},                 // a kill and a restart
-		{0, 12, 12, 0, 24, 1, 1, 2, 0, 3, 192, 11, 60},                           // a slow topic, a deadline
-		{0, 12, 13, 0, 24, 1, 3, 2, 1, 2, 1, 3, 0, 3, 1, 11, 60},                 // a slow relay, two subscribers
-		{0, 0, 24, 2, 1, 3, 32, 3, 0, 1, 0, 11, 20},                              // by PID and by name
-		{3, 0, 24, 2, 1, 3, 0, 1, 6, 1, 6, 11, 20},                               // bounds
+		{0, 0, 24, 1, 0, 2, 1, 3, 0, 1, 2, 11, 20},                                 // a topic, a subscriber through a relay
+		{0, 0, 24, 1, 4, 2, 0, 2, 1, 2, 1, 3, 0, 3, 1, 3, 2, 1, 0, 4, 1, 11, 20},   // three subscribers, one cancels
+		{0, 0, 30, 1, 2, 2, 1, 3, 0, 6, 0, 11, 20},                                 // an owned topic ends
+		{0, 0, 24, 2, 1, 3, 0, 1, 0, 7, 3, 1, 0, 8, 3, 11, 30},                     // a partition
+		{0, 0, 24, 2, 1, 3, 0, 9, 0, 10, 0, 0, 24, 3, 0, 11, 40},                   // a kill and a restart
+		{0, 12, 12, 0, 24, 1, 1, 2, 0, 3, 192, 11, 60},                             // a slow topic, a deadline
+		{0, 12, 13, 0, 24, 1, 3, 2, 1, 2, 1, 3, 0, 3, 1, 11, 60},                   // a slow relay, two subscribers
+		{0, 0, 24, 2, 1, 3, 32, 3, 0, 1, 0, 11, 20},                                // by PID and by name
+		{0, 0, 12, 2, 0, 3, 0, 3, 0, 4, 0, 3, 0, 11, 20, 1, 0},                     // cancel an old handle after resubscribing
+		{0, 0, 12, 2, 1, 3, 0, 1, 0, 11, 45, 2, 1, 12, 12, 1, 0, 3, 1, 11, 60},     // an event on its way to the relay
+		{0, 0, 12, 2, 0, 3, 0, 4, 0, 11, 20, 1, 2, 11, 20, 12, 12, 3, 128, 11, 60}, // a timed-out resubscription can replay
+		{3, 0, 24, 2, 1, 3, 0, 1, 6, 1, 6, 11, 20},                                 // bounds
 	} {
 		f.Add(seed)
 	}
@@ -93,6 +98,7 @@ type topicsWorld struct {
 	gens   []*generation            // every topic, by id - 1
 	byPID  map[proc.PID]*generation
 	taken  map[proc.PID]int64  // the last event each topic took
+	relays map[proc.PID]int64  // the last event each relay took, generation included
 	demand map[proc.PID][]bool // each topic's Demands, in order
 	broken []string
 }
@@ -134,9 +140,8 @@ type fuzzStream struct {
 	from    proc.PID
 	slot    int
 	byPID   *generation // the topic it was addressed by, by PID
-	fresh   bool        // from a topic of its node, or a relay that did not run as Subscribe began
 	lo, hi  map[int64]int64
-	refs    []proc.Ref
+	subs    []pubsub.Subscription
 	events  []fuzzEvent
 	down    string // the reason of the first Down, or ""
 	after   bool   // an event came after a Down
@@ -161,6 +166,7 @@ func newTopicsWorld(t *testing.T, ops []byte) *topicsWorld {
 		slow:    map[string]time.Duration{},
 		byPID:   map[proc.PID]*generation{},
 		taken:   map[proc.PID]int64{},
+		relays:  map[proc.PID]int64{},
 		demand:  map[proc.PID][]bool{},
 	}
 	w.c = proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(name string, cfg *proc.Config) {
@@ -261,13 +267,13 @@ func (w *topicsWorld) spawnTopic(slot int, node string, owned bool, buffer int) 
 		w.t.Fatal(err)
 	}
 	g := &generation{slot: slot, node: node, buffer: buffer}
-	cfg, name := pubsub.Config{Buffer: buffer, Notify: rec.PID()}, proc.WithName("t"+strconv.Itoa(slot))
+	cfg := pubsub.Config{Name: "t" + strconv.Itoa(slot), Buffer: buffer, Notify: rec.PID()}
 	var topic pubsub.Topic[*wrapperspb.Int64Value]
 	if owned {
 		spawned := make(chan error, 1)
 		owner, err := n.Spawn(func(p *proc.Process[proto.Message]) error {
 			var err error
-			topic, err = pubsub.SpawnOwned[*wrapperspb.Int64Value](p, cfg, name)
+			topic, err = pubsub.SpawnOwned[*wrapperspb.Int64Value](p, cfg)
 			spawned <- err
 			for err == nil {
 				_, err = p.Receive()
@@ -281,7 +287,7 @@ func (w *topicsWorld) spawnTopic(slot int, node string, owned bool, buffer int) 
 			return // the last topic of the slot is still on its way out
 		}
 		g.owner = owner.PID()
-	} else if topic, err = pubsub.Spawn[*wrapperspb.Int64Value](n, cfg, name); err != nil {
+	} else if topic, err = pubsub.Spawn[*wrapperspb.Int64Value](n, cfg); err != nil {
 		return
 	}
 	w.mu.Lock()
@@ -317,10 +323,9 @@ func (w *topicsWorld) publish(slot, n int) {
 	}
 }
 
-// counts is how many events each topic of slot was published.
+// counts gives the number of events published to each topic of slot.
+// Called with w.mu held.
 func (w *topicsWorld) counts(slot int) map[int64]int64 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	m := map[int64]int64{}
 	for _, g := range w.gens {
 		if g.slot == slot {
@@ -446,7 +451,7 @@ func (w *topicsWorld) received(s *fuzzSubscriber, m proc.Msg[proto.Message], atR
 	defer w.mu.Unlock()
 	if m.Down != nil {
 		for _, st := range s.streams {
-			if slices.Contains(st.refs, m.Down.Ref) {
+			if slices.ContainsFunc(st.subs, func(sub pubsub.Subscription) bool { return sub.Ref == m.Down.Ref }) {
 				if st.stopped {
 					w.broke("DownLast: subscriber %d received a Down %s after it cancelled", s.id, m.Down.Reason)
 				}
@@ -468,6 +473,9 @@ func (w *topicsWorld) received(s *fuzzSubscriber, m proc.Msg[proto.Message], atR
 		}
 		return
 	}
+	if st.stopped && s.gaveUp[st.slot] {
+		return // a later Subscribe may have replayed before its cleanup
+	}
 	st.after = st.after || st.down != ""
 	st.events = append(st.events, fuzzEvent{gen: e.GetValue() >> 32, seq: e.GetValue() & (1<<32 - 1), md: mdString(m.Metadata), atReturn: atReturn})
 }
@@ -486,6 +494,7 @@ func (w *topicsWorld) subscribe(arg byte, slot int, byPID bool, deadline time.Du
 			last = g
 		}
 	}
+	lo := w.counts(slot)
 	w.mu.Unlock()
 	name := "t" + strconv.Itoa(slot)
 	topic, addressed := pubsub.Named[*wrapperspb.Int64Value](fuzzNodes[slot], name), (*generation)(nil)
@@ -495,7 +504,6 @@ func (w *topicsWorld) subscribe(arg byte, slot int, byPID bool, deadline time.Du
 	case last != nil:
 		topic = pubsub.Named[*wrapperspb.Int64Value](last.node, name)
 	}
-	lo := w.counts(slot)
 	w.command(s, func(p *proc.Process[proto.Message]) bool {
 		w.subscribeNow(s, p, slot, topic, addressed, lo, deadline)
 		return false
@@ -504,42 +512,57 @@ func (w *topicsWorld) subscribe(arg byte, slot int, byPID bool, deadline time.Du
 
 func (w *topicsWorld) subscribeNow(s *fuzzSubscriber, p *proc.Process[proto.Message], slot int, topic pubsub.Topic[*wrapperspb.Int64Value], addressed *generation, lo map[int64]int64, deadline time.Duration) {
 	w.mu.Lock()
-	retired := s.retired[slot]
-	w.mu.Unlock()
-	if retired {
+	if s.retired[slot] {
+		w.mu.Unlock()
 		return
 	}
-	_, relayRan := p.Node().Whereis("pubsub:" + topic.String())
+	relays := maps.Clone(w.relays)
+	w.mu.Unlock()
 	ctx, cancel := context.WithTimeout(proc.WithMetadata(p.Context(), proc.Metadata{"subscriber": strconv.Itoa(s.id)}), deadline)
 	sub, err := topic.Subscribe(ctx, p)
 	cancel()
-	hi := w.counts(slot)
 	if err != nil {
 		w.failed(s, slot, err)
 		return
 	}
-	var queued []proc.Msg[proto.Message]
+	w.mu.Lock()
+	old := s.streams[sub.From]
+	st := old
+	if st == nil || st.stopped {
+		hi := w.counts(slot)
+		// A running relay owes its own replay, not events still in flight.
+		if last, ok := relays[sub.From]; ok {
+			lo = relayCount(last)
+			if now := w.relays[sub.From]; now != 0 {
+				hi = relayCount(now)
+			}
+			if w.bounded {
+				lo = nil // a gap can leave an older event in the relay's buffer
+			}
+		}
+		st = &fuzzStream{sub: s, from: sub.From, slot: slot, byPID: addressed, lo: lo, hi: hi}
+		s.streams[sub.From] = st
+	}
+	st.subs = append(st.subs, sub)
+	began := len(st.subs) == 1
+	w.mu.Unlock()
 	for {
 		m, err := p.ReceiveTimeout(0)
 		if err != nil {
 			break
 		}
-		queued = append(queued, m)
-	}
-	w.mu.Lock()
-	st := s.streams[sub.From]
-	if st == nil {
-		st = &fuzzStream{sub: s, from: sub.From, slot: slot, byPID: addressed, fresh: topic.Addr().Node() == s.node || !relayRan, lo: lo, hi: hi}
-		s.streams[sub.From] = st
-	}
-	st.refs = append(st.refs, sub.Ref)
-	began := len(st.refs) == 1
-	w.mu.Unlock()
-	for _, m := range queued {
 		if _, wake := m.Body.(*wrapperspb.StringValue); !wake {
 			w.received(s, m, began && m.From == sub.From)
 		}
 	}
+	if old != nil && old.stopped {
+		old.subs[0].Cancel(p) // must leave the new subscription alone
+	}
+}
+
+// relayCount gives the replay bound for the generation the relay serves.
+func relayCount(last int64) map[int64]int64 {
+	return map[int64]int64{last >> 32: last & (1<<32 - 1)}
 }
 
 // failed records a Subscribe that failed: with ErrNoProc, ErrNoConnection,
@@ -570,16 +593,21 @@ func (w *topicsWorld) cancel(arg byte, slot int) {
 		for _, st := range s.streams {
 			if st.slot == slot && !st.stopped {
 				st.stopped = true
-				for _, ref := range st.refs {
-					subs = append(subs, pubsub.Subscription{From: st.from, Ref: ref})
-				}
+				subs = append(subs, st.subs...)
 			}
 		}
-		s.retired[slot] = true
 		w.mu.Unlock()
 		for _, sub := range subs {
 			sub.Cancel(p)
 		}
+		// Resubscribe only when no old event could be mistaken for replay.
+		w.mu.Lock()
+		for _, g := range w.gens {
+			if g.slot == slot && g.published > 0 {
+				s.retired[slot] = true
+			}
+		}
+		w.mu.Unlock()
 		return false
 	})
 }
@@ -602,7 +630,7 @@ func (w *topicsWorld) recorder(p *proc.Process[proto.Message]) error {
 	}
 }
 
-// topicsHooks records the last event each topic takes, and holds each
+// topicsHooks records the last event each topic or relay takes, and holds each
 // item a topic or relay takes, and each it sends, as long as its node's
 // slowness says.
 type topicsHooks struct {
@@ -616,8 +644,14 @@ func (h topicsHooks) OnReceive(r proc.ReceiveInfo, md proc.Metadata) (proc.Metad
 	}
 	w := h.w
 	w.mu.Lock()
-	if e, ok := r.Body.(*wrapperspb.Int64Value); ok && r.Label == "pubsub.topic" {
-		w.taken[r.PID] = e.GetValue() & (1<<32 - 1)
+	if e, ok := r.Body.(*wrapperspb.Int64Value); ok {
+		if r.Label == "pubsub.topic" {
+			w.taken[r.PID] = e.GetValue() & (1<<32 - 1)
+		} else {
+			w.relays[r.PID] = e.GetValue()
+		}
+	} else if _, seen := w.relays[r.PID]; !seen && r.Label == "pubsub.relay" {
+		w.relays[r.PID] = 0
 	}
 	w.mu.Unlock()
 	h.hold("take " + r.PID.String())
@@ -742,15 +776,15 @@ func (w *topicsWorld) checkStream(st *fuzzStream, g *generation) {
 	if len(ev) > 0 {
 		f := ev[0].seq
 		if !w.bounded && f > kept(hi) {
-			w.broke("KeptFirst: %s: its first event is %d; topic %d kept from %d when Subscribe returned", who, f, g.id, kept(hi))
+			w.broke("KeptFirst: %s: its first event is %d; sender for topic %d kept from %d when Subscribe returned", who, f, g.id, kept(hi))
 		}
-		if lo := st.lo[g.id]; st.fresh {
+		if lo := st.lo[g.id]; lo > 0 {
 			if f < kept(lo) {
-				w.broke("KeptFirst: %s: its first event is %d; topic %d kept from %d before Subscribe", who, f, g.id, kept(lo))
+				w.broke("KeptFirst: %s: its first event is %d; sender for topic %d kept from %d before Subscribe", who, f, g.id, kept(lo))
 			}
 			for _, e := range ev {
 				if e.seq <= lo && !e.atReturn {
-					w.broke("KeptFirst: %s: event %d, published before Subscribe, came after it returned", who, e.seq)
+					w.broke("KeptFirst: %s: event %d, kept before Subscribe, came after it returned", who, e.seq)
 					break
 				}
 			}
