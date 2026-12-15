@@ -177,7 +177,7 @@ func subscribe[M proto.Message](ctx context.Context, p *proc.Process[M], addr pr
 		ref := p.Monitor(to)
 		r, err := to.Call[*pubsubv1.Subscribed](ctx, p, &pubsubv1.Subscribe{Type: typ, Attempt: ref.ID})
 		if err == nil {
-			return Subscription{From: proc.PIDFromProto(r.GetFrom()), Ref: ref, attempt: r.GetAttempt()}, r, nil
+			return Subscription{From: to.PID(), Ref: ref, attempt: r.GetAttempt()}, r, nil
 		}
 		p.Demonitor(ref)
 		if ctx.Err() != nil {

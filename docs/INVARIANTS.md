@@ -175,10 +175,9 @@ relay received `Dropped` from its topic after a refused monitor.
   TestARelayAnswersItsSubscribersWhenItsTopicEndsFirst,
   TestASecondSubscribeThatGivesUpLeavesTheFirst,
   TestRemoteSubscribersSeeTheTopicEnd; FuzzTopics (DownLast, 3 s: a `Down`
-  `noproc`). `nameMonitor`, a relay monitoring and calling its topic's name:
-  TestARelayLooksUpANameAgainWhenItsHolderEnds,
-  TestARelayMonitorsTheTopicItsCallReaches; FuzzTopics (DownLast, 27 s: a
-  `Down` `noproc`). `relayEndsNormal`:
+  `noproc`). `nameMonitor`, a relay monitoring a name before looking it up:
+  TestARelayMonitorsTheTopicItsCallReaches; FuzzTopics (DownLast, corpus:
+  a `Down` `noproc`). `relayEndsNormal`:
   TestARelayAnswersItsSubscribersWhenItsTopicEndsFirst,
   TestARelayMonitorsTheTopicItsCallReaches,
   TestRemoteSubscribersSeeTheTopicEnd,

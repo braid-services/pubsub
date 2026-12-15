@@ -118,7 +118,7 @@ bug replayAfterAnswer KeptFirst $topic 's/\t\tfor i := range t\.kept \{\n(.*?)\n
 # A relay monitors its topic once its call is answered.
 bug monitorAfterCall DownLast $pubsub 's/\t\tref := p\.Monitor\(to\)\n\t\tr, err := to\.Call\[\*pubsubv1\.Subscribed\]\(ctx, p, &pubsubv1\.Subscribe\{Type: typ, Attempt: ref\.ID\}\)\n\t\tif err == nil \{\n/\t\tvar ref proc.Ref\n\t\tr, err := to.Call[*pubsubv1.Subscribed](ctx, p, &pubsubv1.Subscribe{Type: typ})\n\t\tif err == nil {\n\t\t\tref = p.Monitor(to)\n/'
 # A relay outlives its last subscriber.
-bug relayOutlives Subscribers $topic 's/\tif t\.up != nil \{\n\t\treturn errDone\n\t\}\n\treturn nil\n\}/\treturn nil\n}/'
+bug relayOutlives Subscribers $topic 's/\tif t\.up != nil \{\n\t\treturn &proc\.ExitError\{Reason: proc\.ReasonNormal\}\n\t\}\n\treturn nil\n\}/\treturn nil\n}/'
 # A relay keeps none of its topic's events.
 bug relayKeepsNone 'KeptFirst|NoneMissed' $topic 's/\tif t\.cfg\.Buffer > 0 \{/\tif t.up == nil && t.cfg.Buffer > 0 {/'
 # A relay answers with its call's error, not the sentinel.
@@ -138,13 +138,13 @@ bug demandInherits Demand $topic 's/proc\.WithOnlyMetadata\(t\.p\.Context\(\), n
 bug relayLeavesWaiters 'Strays|InOrder' $topic 's/\t\t\tt\.answerWaiting\(\)\n\t\t\treturn &proc\.ExitError/\t\t\treturn &proc.ExitError/'
 # An Unsubscribe that names an attempt removes the subscriber all the same.
 bug anyAttempt 'Subscribers|NoneMissed|DownLast' $topic 's/ok && body\.GetAttempt\(\) == s\.attempt/ok \&\& (true || body.GetAttempt() == s.attempt)/'
-# A relay monitors and calls a name of another node, which each looks up
-# as it arrives, so they may reach two processes.
-bug nameMonitor DownLast $pubsub 's/\t\tdefault:\n\t\t\tf, err := to\.Call\[\*pubsubv1\.Found\]\(ctx, p, &pubsubv1\.Lookup\{\}\)\n.*?\n\t\t\tto, lookedUp = proc\.AddrOf\[proto\.Message\]\(proc\.PIDFromProto\(f\.GetFrom\(\)\)\), true\n//s'
+# A relay monitors the name before looking it up: its call may reach
+# another process.
+bug nameMonitor DownLast $pubsub 's/\t\tdefault:\n(\t\t\tf, err := to\.Call[^\n]*\n\t\t\tif err != nil \{\n)(.*?\n\t\t\}\n)(\t\tref := p\.Monitor\(to\)\n)/\t\t}\n$3\t\tif to.Name() != "" {\n$1\t\t\t\tp.Demonitor(ref)\n$2/s'
 # A topic sends each event to one subscriber only.
 bug sendsToOne 'KeptFirst|InOrder|NoneMissed' $topic 's/(\t\t_ = t\.p\.SendTo\(pid, m\.Body\)\n)/$1\t\tbreak\n/'
 # A relay whose topic ends ends normally, not with the topic's reason.
-bug relayEndsNormal DownLast $topic 's/\t\t\treturn &proc\.ExitError\{Reason: m\.Down\.Reason\}/\t\t\treturn errDone/'
+bug relayEndsNormal DownLast $topic 's/\t\t\treturn &proc\.ExitError\{Reason: m\.Down\.Reason\}/\t\t\treturn &proc.ExitError{Reason: proc.ReasonNormal}/'
 # A Subscribe that fails keeps its monitor, whose Down comes.
 bug failKeepsMonitor DownLast $pubsub 's/\t\tp\.Demonitor\(ref\)\n\t\tif ctx\.Err/\t\tif ctx.Err/'
 # Cancel does not tell the topic.

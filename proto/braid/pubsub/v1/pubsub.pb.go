@@ -88,9 +88,6 @@ func (x *Subscribe) GetAttempt() uint64 {
 // Subscribed answers Subscribe.
 type Subscribed struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The process the events come from: the topic, or the relay on the
-	// subscriber's node that stands in for a topic of another node.
-	From *v1.PID `protobuf:"bytes,1,opt,name=from,proto3" json:"from,omitempty"`
 	// How many of the last events the topic keeps, for a relay to keep as many.
 	Buffer uint32 `protobuf:"varint,2,opt,name=buffer,proto3" json:"buffer,omitempty"`
 	// The full name of the message type the topic publishes, or empty when
@@ -131,13 +128,6 @@ func (x *Subscribed) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Subscribed.ProtoReflect.Descriptor instead.
 func (*Subscribed) Descriptor() ([]byte, []int) {
 	return file_braid_pubsub_v1_pubsub_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *Subscribed) GetFrom() *v1.PID {
-	if x != nil {
-		return x.From
-	}
-	return nil
 }
 
 func (x *Subscribed) GetBuffer() uint32 {
@@ -382,13 +372,12 @@ const file_braid_pubsub_v1_pubsub_proto_rawDesc = "" +
 	"\x1cbraid/pubsub/v1/pubsub.proto\x12\x0fbraid.pubsub.v1\x1a\x17braid/proc/v1/pid.proto\"9\n" +
 	"\tSubscribe\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x18\n" +
-	"\aattempt\x18\x02 \x01(\x04R\aattempt\"z\n" +
+	"\aattempt\x18\x02 \x01(\x04R\aattempt\"^\n" +
 	"\n" +
-	"Subscribed\x12&\n" +
-	"\x04from\x18\x01 \x01(\v2\x12.braid.proc.v1.PIDR\x04from\x12\x16\n" +
+	"Subscribed\x12\x16\n" +
 	"\x06buffer\x18\x02 \x01(\rR\x06buffer\x12\x12\n" +
 	"\x04type\x18\x03 \x01(\tR\x04type\x12\x18\n" +
-	"\aattempt\x18\x04 \x01(\x04R\aattempt\"\b\n" +
+	"\aattempt\x18\x04 \x01(\x04R\aattemptJ\x04\b\x01\x10\x02R\x04from\"\b\n" +
 	"\x06Lookup\"/\n" +
 	"\x05Found\x12&\n" +
 	"\x04from\x18\x01 \x01(\v2\x12.braid.proc.v1.PIDR\x04from\"'\n" +
@@ -424,13 +413,12 @@ var file_braid_pubsub_v1_pubsub_proto_goTypes = []any{
 	(*v1.PID)(nil),      // 7: braid.proc.v1.PID
 }
 var file_braid_pubsub_v1_pubsub_proto_depIdxs = []int32{
-	7, // 0: braid.pubsub.v1.Subscribed.from:type_name -> braid.proc.v1.PID
-	7, // 1: braid.pubsub.v1.Found.from:type_name -> braid.proc.v1.PID
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	7, // 0: braid.pubsub.v1.Found.from:type_name -> braid.proc.v1.PID
+	1, // [1:1] is the sub-list for method output_type
+	1, // [1:1] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_braid_pubsub_v1_pubsub_proto_init() }

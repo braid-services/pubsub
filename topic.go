@@ -90,9 +90,6 @@ type kept struct {
 	md   proc.Metadata
 }
 
-// errDone ends a topic's process normally.
-var errDone = errors.New("pubsub: done")
-
 func newTopic[E proto.Message](cfg Config) *topic {
 	cfg.Buffer = min(max(cfg.Buffer, 0), math.MaxInt32) // as the wire's uint32 holds
 	return &topic{
@@ -123,9 +120,6 @@ func (t *topic) run(p *proc.Process[proto.Message]) error {
 			return err
 		}
 		if err := t.handle(m); err != nil {
-			if errors.Is(err, errDone) {
-				return nil
-			}
 			return err
 		}
 	}
@@ -179,7 +173,7 @@ func (t *topic) handle(m proc.Msg[proto.Message]) error {
 		}
 		if t.up != nil && len(t.subs) == 0 {
 			// A relay that no Subscribe reached: its caller gave up first.
-			return errDone
+			return &proc.ExitError{Reason: proc.ReasonNormal}
 		}
 		return nil
 	}
@@ -213,7 +207,7 @@ func (t *topic) subscribe(m proc.Msg[proto.Message]) error {
 			// With no subscriber, the relay ends: the calls queued behind
 			// this one fail with ErrNoProc, and Subscribe starts another
 			// relay for them, which tries again.
-			return errDone
+			return &proc.ExitError{Reason: proc.ReasonNormal}
 		}
 		t.up.sub, t.cfg.Buffer, t.typ = s, int(r.GetBuffer()), r.GetType()
 		// The topic sent the events it keeps ahead of its answer (proc's
@@ -266,7 +260,6 @@ func (t *topic) demand(subscribed bool) {
 // subscribed is the answer to a subscription.
 func (t *topic) subscribed(pid proc.PID) *pubsubv1.Subscribed {
 	return &pubsubv1.Subscribed{
-		From:    t.p.PID().Proto(),
 		Buffer:  uint32(t.cfg.Buffer),
 		Type:    t.typ,
 		Attempt: t.subs[pid].attempt,
@@ -282,7 +275,7 @@ func (t *topic) drop(pid proc.PID) error {
 	}
 	t.demand(false)
 	if t.up != nil {
-		return errDone
+		return &proc.ExitError{Reason: proc.ReasonNormal}
 	}
 	return nil
 }
