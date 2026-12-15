@@ -1,5 +1,36 @@
 # Changes
 
+## Unreleased
+
+### Breaking
+
+- `Spawn` and `SpawnOwned` take only the node or owner and a `Config`.
+  Move `proc.WithName` and `proc.WithLabel` to `Config.Name` and
+  `Config.Label`. Topic mailboxes are unbounded so they cannot discard
+  cancellation. To replace `proc.LinkChild()`, call `p.Link(topic.Addr())`
+  after `SpawnOwned`. This is not atomic: if the topic has already exited,
+  the link reports `noproc` instead of its exit reason.
+- Keep the `Subscription` returned by `Subscribe`, not just its `From`
+  and `Ref`. Cancellation uses the attempt in `Subscribed`, shared by
+  repeat calls. A zero `Unsubscribe.attempt` is no longer a wildcard.
+- Reserve the `pubsub:` process name prefix for relays. Their names now
+  use a digest; inspect `upstream` for the address. Allow calls to the
+  topic, sends to the relay and monitors in both directions.
+- For dynamic events across nodes, use a `proto.Message` mailbox.
+  `Subscribe` refuses a `*proc.Process[*dynamicpb.Message]` with
+  `proc.ErrType`. Pass the typed process: `proc.Self` hides the mailbox type.
+
+### Fixed
+
+- Distinct topic addresses no longer share a relay when their display
+  names coincide. Long addresses fit the relay registry too.
+- An old `Cancel` leaves a later subscription alone. An `Unsubscribe`
+  call fails with `proc.ErrType` instead of hanging.
+- A topic whose monitor of its relay is refused sends `Dropped`, so a
+  relay that receives it ends with `noproc`.
+- Clarified replay: an existing relay replays its own buffer. Events
+  still on the way from the topic follow in order.
+
 ## v0.5.0 (2026-12-12)
 
 For braid.services/proc v0.5.0, whose wire is new: a cluster moves to it all

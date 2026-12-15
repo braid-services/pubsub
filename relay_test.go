@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,7 +27,7 @@ func TestRemoteSubscribersShareARelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{Buffer: 3}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 3})
 		publish(t, a, topic, 1, 2, 3, 4)
 
 		remote := pubsub.Named[*wrapperspb.Int64Value]("a", "events")
@@ -43,7 +44,7 @@ func TestRemoteSubscribersShareARelay(t *testing.T) {
 			l.quiet(t)
 		}
 
-		relay, ok := b.Whereis("pubsub:{events@a}")
+		relay, ok := findRelay(b)
 		if !ok {
 			t.Fatal("no relay on b")
 		}
@@ -67,8 +68,26 @@ func TestRemoteSubscribersShareARelay(t *testing.T) {
 		// The relay ends with the last of its subscribers, and the topic forgets it.
 		l1.cancel(t, b)
 		l2.cancel(t, b)
-		eventually(t, "the relay to end", func() bool { _, ok := b.Whereis("pubsub:{events@a}"); return !ok })
+		eventually(t, "the relay to end", func() bool { _, ok := b.Process(relay); return !ok })
 		eventually(t, "the topic to forget the relay", func() bool { return inspect(t, a, topic.Addr().PID(), "subscribers") == "1" })
+	})
+}
+
+// Guards I09.
+func TestRelayNamesDistinguishAddresses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "z", "y@z", "b")
+		for i, addr := range []proc.Name{
+			{Node: "z", Name: "x@y"},
+			{Node: "y@z", Name: "x"}, // same String, different topic
+			{Node: "z", Name: strings.Repeat("x", 16<<10)},
+		} {
+			n := c.Node(addr.Node)
+			topic := spawn(t, n, pubsub.Config{Name: addr.Name, Buffer: 1})
+			publish(t, n, topic, int64(i))
+			remote := pubsub.TopicOf[*wrapperspb.Int64Value](addr)
+			listen(t, c.Node("b"), remote).expect(t, strconv.Itoa(i))
+		}
 	})
 }
 
@@ -78,7 +97,7 @@ func TestATopicByNameAndByPIDGetsTwoRelays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		byName := listen(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
 		byPID := listen(t, b, pubsub.TopicOf[*wrapperspb.Int64Value](topic.Addr().PID()))
 		if byName.sub.From == byPID.sub.From {
@@ -109,9 +128,7 @@ var slowEvents = proc.Hooks{OnSend: func(s proc.SendInfo, md proc.Metadata) (pro
 	return md, nil
 }}
 
-// Through a relay, as on the topic's own node, the events the topic keeps
-// are in the subscriber's mailbox when Subscribe returns: the relay's first
-// subscriber's too, for which the relay subscribes to the topic.
+// A relay's first subscriber waits for the topic's replay.
 // Guards I01, I02.
 func TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -124,7 +141,7 @@ func TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns(t *testing.T) {
 		})
 		c := proctest.NewWith(t, []proctest.Option{slow}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{Buffer: 2}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 2})
 		publish(t, a, topic, 1, 2, 3)
 		got := make(chan []int64, 1)
 		if _, err := b.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
@@ -150,12 +167,49 @@ func TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns(t *testing.T) {
 	})
 }
 
+// An existing relay replays its own buffer, then hands on events in flight.
+// Guards I01, I02.
+func TestSubscriberGetsTheRelaysBuffer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(slowEvents)}, "a", "b")
+		a, b := c.Node("a"), c.Node("b")
+		topic := spawn(t, a, pubsub.Config{Buffer: 1})
+		publish(t, a, topic, 1)
+		listen(t, b, topic).expect(t, "1")
+		publish(t, a, topic, 2)
+		synctest.Wait() // the topic has kept 2, but slowEvents holds its send
+		got := make(chan int64, 2)
+		if _, err := b.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+			if _, err := topic.Subscribe(ctx(t), p); err != nil {
+				return err
+			}
+			replay, err := p.ReceiveTimeout(0)
+			if err != nil {
+				return err
+			}
+			got <- replay.Body.GetValue()
+			next, err := p.Receive()
+			got <- next.Body.GetValue()
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(got) != 1 || <-got != 1 {
+			t.Fatal("want only the relay's 1 at return")
+		}
+		if n := within(t, got, "the event in flight"); n != 2 {
+			t.Fatalf("got %d, want 2", n)
+		}
+	})
+}
+
 // Guards I05.
 func TestRemoteSubscribersSeeTheTopicEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		l := listen(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
 		if err := a.Exit(ctx(t), topic.Addr(), "bye"); err != nil {
 			t.Fatal(err)
@@ -169,7 +223,7 @@ func TestRemoteSubscribersSeeTheTopicsNodeGo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		spawn(t, a, pubsub.Config{Name: "events"})
 		l := listen(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
 		c.Partition("a", "b")
 		l.expect(t, "down "+proc.ReasonNoConnection)
@@ -234,6 +288,28 @@ func TestARelayItsTopicCannotReachEnds(t *testing.T) {
 	})
 }
 
+// Guards I04, I05, I08, I13.
+func TestRelayEndsWhenItsNodeRefusesTheMonitor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refuse := proctest.WithConfig(func(name string, cfg *proc.Config) {
+			if name == "b" {
+				cfg.Admit = func(context.Context, proc.NodeID) (proc.Policy, error) {
+					return func(op proc.Op, _ string) bool { return op != proc.OpMonitor }, nil
+				}
+			}
+		})
+		c := proctest.NewWith(t, []proctest.Option{refuse}, "a", "b")
+		a, b := c.Node("a"), c.Node("b")
+		topic := spawn(t, a, pubsub.Config{Buffer: 1})
+		publish(t, a, topic, 1)
+		l := listen(t, b, topic)
+		l.expect(t, "1", "down "+proc.ReasonNoProc)
+		if n := inspect(t, a, topic.Addr().PID(), "subscribers"); n != "0" {
+			t.Fatalf("topic has %s subscribers, want 0", n)
+		}
+	})
+}
+
 // A relay subscribes to its topic within the time its first subscriber has:
 // when the subscriber gives up, so does the relay, and it ends.
 func TestRelayGivesUpWithItsFirstSubscriber(t *testing.T) {
@@ -254,7 +330,7 @@ func TestRelayGivesUpWithItsFirstSubscriber(t *testing.T) {
 		if err := within(t, done, "answer to Subscribe"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Subscribe: %v, want DeadlineExceeded", err)
 		}
-		eventually(t, "the relay to end", func() bool { _, ok := b.Whereis("pubsub:{slow@a}"); return !ok })
+		eventually(t, "the relay to end", func() bool { _, ok := findRelay(b); return !ok })
 	})
 }
 
@@ -287,7 +363,7 @@ func TestSubscribersQueuedOnAFailedRelayStartAnother(t *testing.T) {
 
 		first := subscribe()
 		within(t, held, "the relay's Subscribe")
-		relay, ok := b.Whereis("pubsub:{flaky@a}")
+		relay, ok := findRelay(b)
 		if !ok {
 			t.Fatal("no relay")
 		}
@@ -342,7 +418,7 @@ func TestARelayAnswersItsSubscribersWhenItsTopicEndsFirst(t *testing.T) {
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{Buffer: 2}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 2})
 		publish(t, a, topic, 1, 2)
 		exited := make(chan error, 1)
 		go func() {
@@ -368,7 +444,7 @@ func TestABufferAboveTheWiresIsTheMost(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
 		shift := 32
-		topic := spawn(t, a, pubsub.Config{Buffer: 1 << shift}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 1 << shift})
 		publish(t, a, topic, 1, 2)
 		named := pubsub.Named[*wrapperspb.Int64Value]("a", "events")
 		listen(t, b, named).expect(t, "1", "2")
@@ -404,7 +480,7 @@ func TestARelayMonitorsTheTopicItsCallReaches(t *testing.T) {
 		spawned := make(chan error, 1)
 		go func() {
 			time.Sleep(500 * time.Millisecond)
-			_, err := pubsub.Spawn[*wrapperspb.Int64Value](a, pubsub.Config{}, proc.WithName("events"))
+			_, err := pubsub.Spawn[*wrapperspb.Int64Value](a, pubsub.Config{Name: "events"})
 			spawned <- err
 		}()
 		l := listen(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
@@ -428,10 +504,12 @@ func TestARelayHandsOnOnlyItsTopicsEvents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		l := listen(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
-		if err := proc.AddrOf[*wrapperspb.Int64Value](l.sub.From).Send(ctx(t), b, wrapperspb.Int64(7)); err != nil {
-			t.Fatal(err)
+		for _, m := range []proto.Message{wrapperspb.Int64(7), &pubsubv1.Dropped{}} {
+			if err := proc.AddrOf[proto.Message](l.sub.From).Send(ctx(t), b, m); err != nil {
+				t.Fatal(err)
+			}
 		}
 		publish(t, a, topic, 1)
 		l.expect(t, "1")
@@ -452,7 +530,7 @@ func TestARelayLooksUpANameAgainWhenItsHolderEnds(t *testing.T) {
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		first := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		first := spawn(t, a, pubsub.Config{Name: "events"})
 		next := make(chan error, 1)
 		go func() {
 			// Between the relay's Lookup, sent at 400ms, and its Subscribe,
@@ -466,7 +544,7 @@ func TestARelayLooksUpANameAgainWhenItsHolderEnds(t *testing.T) {
 				next <- err
 				return
 			}
-			_, err := pubsub.Spawn[*wrapperspb.Int64Value](a, pubsub.Config{}, proc.WithName("events"))
+			_, err := pubsub.Spawn[*wrapperspb.Int64Value](a, pubsub.Config{Name: "events"})
 			next <- err
 		}()
 		l := listen(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
@@ -507,7 +585,7 @@ func TestARelaySubscribesToItsTopicOnce(t *testing.T) {
 		})
 		c := proctest.NewWith(t, []proctest.Option{count}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		spawn(t, a, pubsub.Config{Name: "events"})
 		named := pubsub.Named[*wrapperspb.Int64Value]("a", "events")
 		listen(t, b, named)
 		listen(t, b, named)
@@ -525,7 +603,7 @@ func TestARelayOutlivesTheSubscribersThatLeave(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		named := pubsub.Named[*wrapperspb.Int64Value]("a", "events")
 		l := listen(t, b, named)
 		left := make(chan error, 2)
@@ -577,7 +655,7 @@ func TestARelayAnswersOnItsOwnNoteAlone(t *testing.T) {
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{Buffer: 2}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 2})
 		publish(t, a, topic, 1, 2)
 		named := pubsub.Named[*wrapperspb.Int64Value]("a", "events")
 		got := make(chan []int64, 1)
@@ -599,9 +677,13 @@ func TestARelayAnswersOnItsOwnNoteAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(500 * time.Millisecond) // the relay's Subscribe is held
-		relay, ok := b.Whereis("pubsub:" + named.Addr().String())
+		relay, ok := findRelay(b)
 		if !ok {
 			t.Fatal("no relay")
+		}
+		info, _ := b.Process(relay)
+		if pid, ok := b.Whereis(info.Name); !ok || pid != relay {
+			t.Fatalf("relay %v not registered as %q", relay, info.Name)
 		}
 		if err := proc.AddrOf[proto.Message](relay).Send(ctx(t), b, &pubsubv1.Subscribed{}); err != nil {
 			t.Fatal(err)

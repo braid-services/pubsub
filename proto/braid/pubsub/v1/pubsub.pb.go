@@ -96,7 +96,9 @@ type Subscribed struct {
 	// The full name of the message type the topic publishes, or empty when
 	// its events are of an interface type: for a relay to check its own
 	// subscribers' Subscribe with.
-	Type          string `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
+	Type string `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
+	// The attempt that added the subscriber, shared by repeat calls.
+	Attempt       uint64 `protobuf:"varint,4,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -150,6 +152,13 @@ func (x *Subscribed) GetType() string {
 		return x.Type
 	}
 	return ""
+}
+
+func (x *Subscribed) GetAttempt() uint64 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
 }
 
 // Lookup, as a call, asks the process holding a name for its PID, which
@@ -239,9 +248,8 @@ func (x *Found) GetFrom() *v1.PID {
 // Unsubscribe, sent, removes the sender from a topic.
 type Unsubscribe struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// When set, the Subscribe the sender gave up on: the topic removes the
-	// sender only if that Subscribe added it, so that an earlier subscription
-	// stays.
+	// The attempt from Subscribed, or the call's own if it gave up waiting.
+	// The topic removes the sender only if that attempt added it.
 	Attempt       uint64 `protobuf:"varint,1,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -284,6 +292,43 @@ func (x *Unsubscribe) GetAttempt() uint64 {
 	return 0
 }
 
+// Dropped tells a relay its topic could not monitor it and stopped sending.
+type Dropped struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Dropped) Reset() {
+	*x = Dropped{}
+	mi := &file_braid_pubsub_v1_pubsub_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Dropped) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Dropped) ProtoMessage() {}
+
+func (x *Dropped) ProtoReflect() protoreflect.Message {
+	mi := &file_braid_pubsub_v1_pubsub_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Dropped.ProtoReflect.Descriptor instead.
+func (*Dropped) Descriptor() ([]byte, []int) {
+	return file_braid_pubsub_v1_pubsub_proto_rawDescGZIP(), []int{5}
+}
+
 // Demand tells the process a topic notifies whether anyone subscribes: it
 // is sent when the first subscriber comes and when the last one leaves.
 type Demand struct {
@@ -295,7 +340,7 @@ type Demand struct {
 
 func (x *Demand) Reset() {
 	*x = Demand{}
-	mi := &file_braid_pubsub_v1_pubsub_proto_msgTypes[5]
+	mi := &file_braid_pubsub_v1_pubsub_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -307,7 +352,7 @@ func (x *Demand) String() string {
 func (*Demand) ProtoMessage() {}
 
 func (x *Demand) ProtoReflect() protoreflect.Message {
-	mi := &file_braid_pubsub_v1_pubsub_proto_msgTypes[5]
+	mi := &file_braid_pubsub_v1_pubsub_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -320,7 +365,7 @@ func (x *Demand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Demand.ProtoReflect.Descriptor instead.
 func (*Demand) Descriptor() ([]byte, []int) {
-	return file_braid_pubsub_v1_pubsub_proto_rawDescGZIP(), []int{5}
+	return file_braid_pubsub_v1_pubsub_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Demand) GetSubscribed() bool {
@@ -337,17 +382,19 @@ const file_braid_pubsub_v1_pubsub_proto_rawDesc = "" +
 	"\x1cbraid/pubsub/v1/pubsub.proto\x12\x0fbraid.pubsub.v1\x1a\x17braid/proc/v1/pid.proto\"9\n" +
 	"\tSubscribe\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x18\n" +
-	"\aattempt\x18\x02 \x01(\x04R\aattempt\"`\n" +
+	"\aattempt\x18\x02 \x01(\x04R\aattempt\"z\n" +
 	"\n" +
 	"Subscribed\x12&\n" +
 	"\x04from\x18\x01 \x01(\v2\x12.braid.proc.v1.PIDR\x04from\x12\x16\n" +
 	"\x06buffer\x18\x02 \x01(\rR\x06buffer\x12\x12\n" +
-	"\x04type\x18\x03 \x01(\tR\x04type\"\b\n" +
+	"\x04type\x18\x03 \x01(\tR\x04type\x12\x18\n" +
+	"\aattempt\x18\x04 \x01(\x04R\aattempt\"\b\n" +
 	"\x06Lookup\"/\n" +
 	"\x05Found\x12&\n" +
 	"\x04from\x18\x01 \x01(\v2\x12.braid.proc.v1.PIDR\x04from\"'\n" +
 	"\vUnsubscribe\x12\x18\n" +
-	"\aattempt\x18\x01 \x01(\x04R\aattempt\"(\n" +
+	"\aattempt\x18\x01 \x01(\x04R\aattempt\"\t\n" +
+	"\aDropped\"(\n" +
 	"\x06Demand\x12\x1e\n" +
 	"\n" +
 	"subscribed\x18\x01 \x01(\bR\n" +
@@ -365,19 +412,20 @@ func file_braid_pubsub_v1_pubsub_proto_rawDescGZIP() []byte {
 	return file_braid_pubsub_v1_pubsub_proto_rawDescData
 }
 
-var file_braid_pubsub_v1_pubsub_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_braid_pubsub_v1_pubsub_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_braid_pubsub_v1_pubsub_proto_goTypes = []any{
 	(*Subscribe)(nil),   // 0: braid.pubsub.v1.Subscribe
 	(*Subscribed)(nil),  // 1: braid.pubsub.v1.Subscribed
 	(*Lookup)(nil),      // 2: braid.pubsub.v1.Lookup
 	(*Found)(nil),       // 3: braid.pubsub.v1.Found
 	(*Unsubscribe)(nil), // 4: braid.pubsub.v1.Unsubscribe
-	(*Demand)(nil),      // 5: braid.pubsub.v1.Demand
-	(*v1.PID)(nil),      // 6: braid.proc.v1.PID
+	(*Dropped)(nil),     // 5: braid.pubsub.v1.Dropped
+	(*Demand)(nil),      // 6: braid.pubsub.v1.Demand
+	(*v1.PID)(nil),      // 7: braid.proc.v1.PID
 }
 var file_braid_pubsub_v1_pubsub_proto_depIdxs = []int32{
-	6, // 0: braid.pubsub.v1.Subscribed.from:type_name -> braid.proc.v1.PID
-	6, // 1: braid.pubsub.v1.Found.from:type_name -> braid.proc.v1.PID
+	7, // 0: braid.pubsub.v1.Subscribed.from:type_name -> braid.proc.v1.PID
+	7, // 1: braid.pubsub.v1.Found.from:type_name -> braid.proc.v1.PID
 	2, // [2:2] is the sub-list for method output_type
 	2, // [2:2] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
@@ -396,7 +444,7 @@ func file_braid_pubsub_v1_pubsub_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_braid_pubsub_v1_pubsub_proto_rawDesc), len(file_braid_pubsub_v1_pubsub_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

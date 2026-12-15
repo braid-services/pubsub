@@ -39,7 +39,7 @@ func TestEventsKeepTheirMetadata(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{Buffer: 1}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 1})
 		with := func(v string) proc.Metadata { return proc.Metadata{"k": v} }
 		if err := topic.Publish(proc.WithMetadata(ctx(t), with("kept")), a, wrapperspb.Int64(1)); err != nil {
 			t.Fatal(err)
@@ -69,7 +69,7 @@ func TestOwnedTopicEndsWithItsOwner(t *testing.T) {
 		a := proctest.New(t, "a").Node("a")
 		topics := make(chan Events, 1)
 		owner, err := a.Spawn(func(p *proc.Process[proto.Message]) error {
-			topic, err := pubsub.SpawnOwned[*wrapperspb.Int64Value](p, pubsub.Config{}, proc.WithName("events"))
+			topic, err := pubsub.SpawnOwned[*wrapperspb.Int64Value](p, pubsub.Config{Name: "events"})
 			if err != nil {
 				return err
 			}
@@ -132,8 +132,7 @@ func TestTopicOfAddressesATopicByPID(t *testing.T) {
 }
 
 // A topic whose events are of an interface type takes any message of it
-// but pubsub's own, the requests it ignores and a Found, Demand or
-// Subscribed sent to it; and so do its subscribers.
+// but pubsub's own; and so do its subscribers.
 // Guards I12.
 func TestTopicOfAnyMessage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -163,7 +162,7 @@ func TestTopicOfAnyMessage(t *testing.T) {
 		if name := within(t, got, "kept event"); name != "StringValue" {
 			t.Fatalf("kept: %s, want StringValue", name)
 		}
-		for _, m := range []proto.Message{&pubsubv1.Subscribe{}, &pubsubv1.Unsubscribe{}, &pubsubv1.Lookup{}, &pubsubv1.Subscribed{}, &pubsubv1.Found{}, &pubsubv1.Demand{}} {
+		for _, m := range []proto.Message{&pubsubv1.Subscribe{}, &pubsubv1.Unsubscribe{}, &pubsubv1.Lookup{}, &pubsubv1.Subscribed{}, &pubsubv1.Found{}, &pubsubv1.Demand{}, &pubsubv1.Dropped{}} {
 			if err := topic.Addr().Send(ctx(t), a, m); err != nil {
 				t.Fatal(err)
 			}
@@ -212,8 +211,50 @@ func TestTopicOfDynamicMessages(t *testing.T) {
 	})
 }
 
+// Guards I06, I12.
+func TestDynamicEventsAcrossNodes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b")
+		a, b := c.Node("a"), c.Node("b")
+		topic, err := pubsub.Spawn[*dynamicpb.Message](a, pubsub.Config{Buffer: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := subscribeFrom[*dynamicpb.Message](t, a, topic); err != nil {
+			t.Fatalf("local dynamic mailbox: %v", err)
+		}
+		if err := subscribeFrom[*dynamicpb.Message](t, b, topic); !errors.Is(err, proc.ErrType) {
+			t.Fatalf("remote dynamic mailbox: %v, want ErrType", err)
+		}
+		if _, ok := findRelay(b); ok {
+			t.Fatal("started a relay for a refused subscription")
+		}
+
+		want := wrapperspb.Int64(42)
+		e := dynamicpb.NewMessage(want.ProtoReflect().Descriptor())
+		proto.Merge(e, want)
+		if err := topic.Publish(ctx(t), a, e); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan proto.Message, 1)
+		if _, err := b.Spawn(func(p *proc.Process[proto.Message]) error {
+			if _, err := topic.Subscribe(ctx(t), proc.Self(p.Context())); err != nil {
+				return err
+			}
+			m, err := p.Receive()
+			got <- m.Body
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if m := within(t, got, "the dynamic event"); !proto.Equal(m, want) {
+			t.Fatalf("got %v, want %v", m, want)
+		}
+	})
+}
+
 // A Subscribe that is not a call, and an Unsubscribe from a process that
-// did not subscribe, change nothing.
+// did not subscribe, change nothing. An Unsubscribe call fails.
 // Guards I12.
 func TestTopicIgnoresStrayRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -225,6 +266,9 @@ func TestTopicIgnoresStrayRequests(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if _, err := topic.Addr().Call[*emptypb.Empty](ctx(t), a, &pubsubv1.Unsubscribe{}); !errors.Is(err, proc.ErrType) {
+			t.Fatalf("Unsubscribe call: %v, want ErrType", err)
+		}
 		if got := inspect(t, a, topic.Addr().PID(), "subscribers"); got != "1" {
 			t.Fatalf("subscribers %s, want 1", got)
 		}
@@ -233,18 +277,22 @@ func TestTopicIgnoresStrayRequests(t *testing.T) {
 	})
 }
 
-// A topic is labelled pubsub.topic unless its options say otherwise, and
+// A topic is labelled pubsub.topic unless Config.Label says otherwise, and
 // its inspect map counts its subscribers, what it keeps and what it
 // published.
-// Guards I02.
+// Guards I02, I08.
 func TestTopicLabelAndInspection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := proctest.New(t, "a").Node("a")
 		topic := spawn(t, a, pubsub.Config{Buffer: 2})
-		relabelled := spawn(t, a, pubsub.Config{}, proc.WithLabel("prices"))
+		relabelled := spawn(t, a, pubsub.Config{Label: "prices"})
 		for want, pid := range map[string]proc.PID{"pubsub.topic": topic.Addr().PID(), "prices": relabelled.Addr().PID()} {
-			if info, ok := a.Process(pid); !ok || info.Label != want {
+			info, ok := a.Process(pid)
+			if !ok || info.Label != want {
 				t.Fatalf("label %q, want %q", info.Label, want)
+			}
+			if info.Mailbox.Limit != 0 {
+				t.Fatalf("topic mailbox limit %d, want unbounded", info.Mailbox.Limit)
 			}
 		}
 		publish(t, a, topic, 1, 2, 3)
@@ -277,7 +325,7 @@ func TestNegativeBufferKeepsNothing(t *testing.T) {
 func TestTopicInSynctestBubble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b")
-		topic := spawn(t, c.Node("a"), pubsub.Config{Buffer: 2}, proc.WithName("events"))
+		topic := spawn(t, c.Node("a"), pubsub.Config{Name: "events", Buffer: 2})
 		got := make(chan int64, 8)
 		_, err := c.Node("b").Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
 			if _, err := pubsub.Named[*wrapperspb.Int64Value]("a", "events").Subscribe(t.Context(), p); err != nil {
@@ -316,7 +364,7 @@ func TestTopicInSynctestBubble(t *testing.T) {
 func TestASubscriberOfAnyMessageTakesATopicOfOneType(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := proctest.New(t, "a").Node("a")
-		topic := spawn(t, a, pubsub.Config{Buffer: 1}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events", Buffer: 1})
 		publish(t, a, topic, 1)
 		got := make(chan proto.Message, 1)
 		if _, err := a.Spawn(func(p *proc.Process[proto.Message]) error {

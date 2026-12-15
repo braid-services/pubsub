@@ -14,7 +14,7 @@ section's **Guards** item differs from the tests marked for it.
 IDs are stable: an invariant that goes keeps its number retired, and a new
 one takes the next.
 
-The breaks were made on 2026-12-07, each edit run with `go test -race`
+The original breaks were made on 2026-12-07, each run with `go test -race`
 over the package and undone. A break named in `scripts/bugs.sh` is put
 back by it, and FuzzTopics must find it too: its time, its build included,
 is a run of `scripts/bugs.sh fuzz` on 14 CPUs shared with other work, each
@@ -37,8 +37,10 @@ random: a time is one run's.
 
 ## I01 The kept events are in the mailbox when Subscribe returns
 
-When `Subscribe` returns, the events the topic kept are in the
-subscriber's mailbox, through a relay too.
+On a new subscription, the sender's retained events are in the mailbox
+when `Subscribe` returns, subject to I04's limits. A new relay waits for
+the topic's replay. An existing relay replays its own buffer; events
+still on the way follow in order.
 
 - **Enforced by:** the topic's `subscribe` sends a new subscriber the
   events it keeps before it answers; a relay keeps as many as its topic
@@ -50,7 +52,8 @@ subscriber's mailbox, through a relay too.
 - **Guards:** TestABufferAboveTheWiresIsTheMost,
   TestARelayAnswersOnItsOwnNoteAlone, TestEventsKeepTheirMetadata,
   TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns,
-  TestRemoteSubscribersShareARelay, FuzzTopics
+  TestRemoteSubscribersShareARelay, TestSubscriberGetsTheRelaysBuffer,
+  FuzzTopics
 - **FuzzTopics:** KeptFirst
 - **Broken on purpose:** `answerBeforeKept`, the relay answering at once:
   TestARelayAnswersOnItsOwnNoteAlone,
@@ -61,7 +64,9 @@ subscriber's mailbox, through a relay too.
   (KeptFirst, 3 s). `relayKeepsNone`: TestABufferAboveTheWiresIsTheMost,
   TestEventsKeepTheirMetadata, TestRemoteSubscribersShareARelay; FuzzTopics
   (NoneMissed, 4 s: a later subscriber of the relay misses what the topic
-  kept). A relay answering on any `Subscribed` as its note:
+  kept). It also breaks TestSubscriberGetsTheRelaysBuffer and FuzzTopics
+  (KeptFirst, with a later event in flight). A relay answering on any
+  `Subscribed` as its note:
   TestARelayAnswersOnItsOwnNoteAlone.
 
 ## I02 Each event once, in the order the topic took it
@@ -81,6 +86,7 @@ first, in the order the topic took them.
   TestASecondSubscribeThatGivesUpLeavesTheFirst,
   TestRemoteSubscriberHasTheKeptEventsWhenSubscribeReturns,
   TestRemoteSubscribersShareARelay,
+  TestSubscriberGetsTheRelaysBuffer,
   TestSubscriberGetsWhatTheTopicKeptThenWhatFollows,
   TestTopicLabelAndInspection, FuzzTopics
 - **FuzzTopics:** InOrder
@@ -95,6 +101,7 @@ first, in the order the topic took them.
   TestRemoteSubscribersShareARelay,
   TestSubscriberGetsWhatTheTopicKeptThenWhatFollows,
   TestTopicLabelAndInspection; FuzzTopics; the package's example.
+  A relay with no replay: TestSubscriberGetsTheRelaysBuffer.
 
 ## I03 An event carries the metadata it was published with, and no other
 
@@ -116,7 +123,9 @@ a kept one too, and nothing of another message's.
 ## I04 Every subscriber gets every event, until its Down
 
 A subscription receives every event the topic takes after it, until its
-`Down`, unless a bound on a mailbox or a link refuses one.
+`Down`, unless a bound on a mailbox or a link refuses one. Across nodes
+this requires calls to the topic, sends to the relay, monitors both ways
+and compatible protobuf registrations.
 
 - **Enforced by:** `publish` sends each event to every subscriber; a
   relay hands on each event of its topic to every subscriber of its own
@@ -125,6 +134,7 @@ A subscription receives every event the topic takes after it, until its
   peer's link: a relay its topic drops as unreachable gets its `Down`)
 - **Guards:** TestARelayItsTopicCannotReachEnds,
   TestATopicByNameAndByPIDGetsTwoRelays, TestEventsKeepTheirMetadata,
+  TestRelayEndsWhenItsNodeRefusesTheMonitor,
   TestRemoteSubscribersShareARelay, FuzzTopics
 - **FuzzTopics:** NoneMissed, checked in runs with no bound
 - **Broken on purpose:** `sendsToOne`, `publish` sending to one subscriber:
@@ -133,14 +143,16 @@ A subscription receives every event the topic takes after it, until its
   NoneMissed, as the event a subscription missed is its first, one between,
   or its last). proc v0.1.0, whose watch that gets no link cuts nothing: the
   relay its topic dropped waits with no `Down`,
-  TestARelayItsTopicCannotReachEnds.
+  TestARelayItsTopicCannotReachEnds. No notice of a refused monitor:
+  TestRelayEndsWhenItsNodeRefusesTheMonitor.
 
 ## I05 The Down ends the events, and says the topic's reason
 
 The `Down` with the subscription's `Ref` is the last message from its
 `From`, and its reason is the topic's, an owned topic's being its owner's,
 or `noconnection`; or, through a relay, `normal` when the subscription
-ended under another `Ref`, which ended the relay.
+ended under another `Ref`, which ended the relay, or `noproc` when the
+relay received `Dropped` from its topic after a refused monitor.
 
 - **Enforced by:** `subscribe` monitors before it calls, and by PID: a
   `Name` of its node looked up with `Whereis`, one of another node with a
@@ -154,7 +166,8 @@ ended under another `Ref`, which ended the relay.
   TestARelayLooksUpANameAgainWhenItsHolderEnds,
   TestARelayMonitorsTheTopicItsCallReaches,
   TestASecondSubscribeThatGivesUpLeavesTheFirst,
-  TestOwnedTopicEndsWithItsOwner, TestRemoteSubscribersSeeTheTopicEnd,
+  TestOwnedTopicEndsWithItsOwner, TestRelayEndsWhenItsNodeRefusesTheMonitor,
+  TestRemoteSubscribersSeeTheTopicEnd,
   TestRemoteSubscribersSeeTheTopicsNodeGo, TestSubscribeRefusesAGlobalName,
   FuzzTopics
 - **FuzzTopics:** DownLast
@@ -173,13 +186,16 @@ ended under another `Ref`, which ended the relay.
   package's example. A `proc.Global` taken: TestSubscribeRefusesAGlobalName.
   `SpawnOwned` not linking the topic: TestOwnedTopicEndsWithItsOwner;
   FuzzTopics; the package's example waits for a `Down` that never comes.
+  The topic omitting `Dropped`: TestRelayEndsWhenItsNodeRefusesTheMonitor.
 
 ## I06 Subscribe fails with the sentinel that says why
 
 `Subscribe` fails with `proc.ErrNoProc` for a topic no process is,
 `proc.ErrNoConnection` for a node it cannot reach or whose link is full,
-`proc.ErrType` for a topic of another type, or its ctx's error; through a
-relay too, and a relay that ended before it answered is tried again.
+`proc.ErrType` for incompatible known types or a remote subscription
+with a `*proc.Process[*dynamicpb.Message]`, or its ctx's error.
+`proc.Self` hides the mailbox type from the check. A relay that ended
+before it answered is tried again.
 
 - **Enforced by:** a relay answers with the sentinel its own call failed
   with (`toRelay`), `ErrNodeStopped` among them, and `ErrNoConnection` for
@@ -191,7 +207,8 @@ relay too, and a relay that ended before it answered is tried again.
 - **Builds on:** proc's I36 (an unanswered call fails with the sentinel)
 - **Guards:** TestARelayLooksUpANameAgainWhenItsHolderEnds,
   TestASubscriberOfAnyMessageTakesATopicOfOneType,
-  TestATopicOfAnotherTypeSendsNothing, TestSubscribeErrors,
+  TestATopicOfAnotherTypeSendsNothing, TestDynamicEventsAcrossNodes,
+  TestSubscribeErrors,
   TestSubscribersQueuedOnAFailedRelayStartAnother, FuzzTopics
 - **FuzzTopics:** SubscribeFails
 - **Broken on purpose:** `wrappedRelayError`: TestSubscribeErrors;
@@ -201,7 +218,8 @@ relay too, and a relay that ended before it answered is tried again.
   TestASubscriberOfAnyMessageTakesATopicOfOneType. The name looked up once:
   TestARelayLooksUpANameAgainWhenItsHolderEnds. No new relay for a
   subscriber whose relay ended:
-  TestSubscribersQueuedOnAFailedRelayStartAnother.
+  TestSubscribersQueuedOnAFailedRelayStartAnother. A remote concrete
+  dynamic mailbox accepted: TestDynamicEventsAcrossNodes.
 
 ## I07 A Subscribe that fails leaves nothing behind
 
@@ -230,10 +248,10 @@ Once quiet, a topic's and a relay's subscribers are the subscriptions that
 live: one that `Cancel` ended, whose process exited, or whose `Subscribe`
 gave up is gone, and a `Subscribe` that gave up takes nothing else.
 
-- **Enforced by:** `Cancel` and a `Subscribe` that gives up send an
-  `Unsubscribe`, the latter naming its attempt, so that the topic removes
-  the subscriber only if that `Subscribe` added it; the topic monitors its
-  subscribers (`drop`)
+- **Enforced by:** `Cancel` and a `Subscribe` that gives up send a
+  matching `Unsubscribe` to an unbounded mailbox: `Cancel` names the
+  attempt returned by `Subscribed`, a timeout its own. The topic monitors
+  its subscribers (`drop`)
 - **Builds on:** proc's I21 (a monitor fires once, when it is due), I38 (a
   watch that cannot go cuts the peer's link)
 - **Guards:** TestARelayItsTopicCannotReachEnds,
@@ -242,8 +260,9 @@ gave up is gone, and a `Subscribe` that gave up takes nothing else.
   TestASecondSubscribeThatGivesUpLeavesTheFirst,
   TestASubscribeThatGivesUpLeavesTheTopicNone,
   TestNotifyTellsWhenTheFirstSubscriberComesAndTheLastLeaves,
+  TestOldCancelLeavesNewSubscription, TestRelayEndsWhenItsNodeRefusesTheMonitor,
   TestRemoteSubscribersShareARelay, TestSubscribeThatGivesUpUnsubscribes,
-  FuzzTopics
+  TestTopicLabelAndInspection, FuzzTopics
 - **FuzzTopics:** Subscribers
 - **Broken on purpose:** `staysAfterTimeout`:
   TestARelayThatNoSubscribeReachedEnds,
@@ -259,7 +278,11 @@ gave up is gone, and a `Subscribe` that gave up takes nothing else.
   TestARelayItsTopicCannotReachEnds; FuzzTopics (Subscribers, from 1 to
   27 minutes on 4 CPUs of linux/amd64: a topic monitoring a relay joins a
   dial begun in a partition, which fails after the heal, while the relay's
-  own link to the topic's node is up).
+  own link to the topic's node is up). An old cancellation removing a new
+  subscription: TestOldCancelLeavesNewSubscription, FuzzTopics (Subscribers).
+  A refused monitor leaving the relay alive:
+  TestRelayEndsWhenItsNodeRefusesTheMonitor.
+  A bound on the topic's mailbox: TestTopicLabelAndInspection.
 
 ## I09 One relay per node and address, subscribed once, gone with its last subscriber
 
@@ -267,15 +290,15 @@ Once quiet, a node has at most one relay for each address of a topic, and
 none without a subscriber. A relay subscribes to its topic once, for its
 first subscriber.
 
-- **Enforced by:** `relayFor` names the relay after the topic's address,
-  and finds it by that name; a relay subscribes upstream while it has no
+- **Enforced by:** `relayFor` names the relay by a digest of the address
+  fields, not its display string; a relay subscribes upstream while it has no
   subscription (`t.up.sub.From.IsZero()`); it ends when its last
   subscriber leaves (`drop`), and when an `Unsubscribe` reaches it with
   none
 - **Builds on:** proc's registry: a name is held by one process
 - **Guards:** TestARelayAnswersOnItsOwnNoteAlone,
   TestARelaySubscribesToItsTopicOnce,
-  TestASecondSubscribeIsTheSameSubscription,
+  TestASecondSubscribeIsTheSameSubscription, TestRelayNamesDistinguishAddresses,
   TestRemoteSubscribersShareARelay,
   TestSubscribersQueuedOnAFailedRelayStartAnother, FuzzTopics
 - **FuzzTopics:** Subscribers
@@ -288,6 +311,8 @@ first subscriber.
   TestRemoteSubscribersShareARelay,
   TestSubscribersQueuedOnAFailedRelayStartAnother. A relay subscribing
   upstream for each subscriber: TestARelaySubscribesToItsTopicOnce.
+  A relay keyed by the address's display string:
+  TestRelayNamesDistinguishAddresses.
 
 ## I10 Demand alternates, true first, with no metadata
 
@@ -335,7 +360,7 @@ never one of `braid.pubsub.v1`, pubsub's own, though its type is
   message whose type only a value knows
 - **Guards:** TestARelayAnswersOnItsOwnNoteAlone,
   TestARelayHandsOnOnlyItsTopicsEvents,
-  TestASubscriberOfAnyMessageTakesATopicOfOneType,
+  TestASubscriberOfAnyMessageTakesATopicOfOneType, TestDynamicEventsAcrossNodes,
   TestTopicIgnoresStrayRequests, TestTopicOfAnyMessage,
   TestTopicOfDynamicMessages, TestTopicTakesOnlyItsEvents
 - **Broken on purpose:** A topic taking any message:
@@ -346,28 +371,34 @@ never one of `braid.pubsub.v1`, pubsub's own, though its type is
   its note: TestARelayAnswersOnItsOwnNoteAlone. `typeName` without its
   `recover`: TestASubscriberOfAnyMessageTakesATopicOfOneType,
   TestTopicOfAnyMessage, TestTopicOfDynamicMessages, each of which, run
-  alone, panics.
+  alone, panics. An unanswered `Unsubscribe` call:
+  TestTopicIgnoresStrayRequests. A relay accepting a stranger's `Dropped`:
+  TestARelayHandsOnOnlyItsTopicsEvents. A remote concrete dynamic mailbox
+  accepted: TestDynamicEventsAcrossNodes.
 
 ## I13 A topic ends only when told to, a relay with its topic or its last subscriber
 
 A topic ends when it is asked to exit, or with its owner; a relay when its
-topic does, or when its last subscriber leaves. A subscriber that leaves
+topic does, when its topic tells it the monitor was refused, or when
+its last subscriber leaves. A subscriber that leaves
 while others stay, or an `Unsubscribe` of a subscription already gone,
 ends neither.
 
 - **Enforced by:** a relay ends on the `Down` of its topic's monitor
-  alone (`m.Down.Ref == t.up.sub.Ref`), and a subscriber's removes that
-  subscriber (`drop`); an `Unsubscribe` that removes no one ends only a
-  relay with no subscriber
+  (`m.Down.Ref == t.up.sub.Ref`) or `Dropped` from that topic alone.
+  A subscriber's `Down` removes that subscriber (`drop`); an `Unsubscribe`
+  that removes no one ends only a relay with no subscriber
 - **Builds on:** proc's I21 (a monitor fires once, when it is due)
 - **Guards:** TestARelayOutlivesTheSubscribersThatLeave,
-  TestCancelUnderBothRefsLeavesTheTopic
+  TestCancelUnderBothRefsLeavesTheTopic,
+  TestRelayEndsWhenItsNodeRefusesTheMonitor
 - **Broken on purpose:** A relay ending on any `Down`:
   TestARelayOutlivesTheSubscribersThatLeave. An `Unsubscribe` that removes
   no one ending a topic with no subscriber:
   TestCancelUnderBothRefsLeavesTheTopic. An `Unsubscribe` that removes no
   one ending a relay that has some:
-  TestARelayOutlivesTheSubscribersThatLeave.
+  TestARelayOutlivesTheSubscribersThatLeave. The topic omitting `Dropped`:
+  TestRelayEndsWhenItsNodeRefusesTheMonitor.
 
 ## What this map leaves open
 

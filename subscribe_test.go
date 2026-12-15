@@ -23,7 +23,7 @@ func TestSubscribeErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := proctest.New(t, "a", "b", "c")
 		a, b := c.Node("a"), c.Node("b")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		nope := pubsub.Named[*wrapperspb.Int64Value]("a", "nope")
 		strs := pubsub.Named[*wrapperspb.StringValue]("a", "events")
 		c.Partition("b", "c")
@@ -45,10 +45,8 @@ func TestSubscribeErrors(t *testing.T) {
 			}
 		}
 		eventually(t, "the relays to end", func() bool {
-			_, nope := b.Whereis("pubsub:{nope@a}")
-			_, events := b.Whereis("pubsub:{events@a}")
-			_, far := b.Whereis("pubsub:{events@c}")
-			return !nope && !events && !far
+			_, ok := findRelay(b)
+			return !ok
 		})
 		eventually(t, "the topic to forget who subscribed to the wrong type", func() bool {
 			return inspect(t, a, topic.Addr().PID(), "subscribers") == "0"
@@ -107,7 +105,7 @@ func TestASecondSubscribeIsTheSameSubscription(t *testing.T) {
 		a := c.Node("a")
 		for _, at := range []string{"a", "b"} {
 			name := "events-" + at
-			topic := spawn(t, a, pubsub.Config{Buffer: 1}, proc.WithName(name))
+			topic := spawn(t, a, pubsub.Config{Name: name, Buffer: 1})
 			publish(t, a, topic, 1)
 			got := make(chan string, 8)
 			p, err := c.Node(at).Spawn(func(p *proc.Process[proto.Message]) error {
@@ -170,6 +168,54 @@ func TestASecondSubscribeIsTheSameSubscription(t *testing.T) {
 	})
 }
 
+// Either Ref ends a subscription, but neither ends the one after it.
+// Guards I08.
+func TestOldCancelLeavesNewSubscription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b")
+		a := c.Node("a")
+		for _, at := range []string{"a", "b"} {
+			n := c.Node(at)
+			topic := spawn(t, a, pubsub.Config{Buffer: 1})
+			publish(t, a, topic, 1)
+			listen(t, n, topic).expect(t, "1") // keep the same relay alive
+			got := make(chan int64, 3)
+			if _, err := n.Spawn(func(p *proc.Process[*wrapperspb.Int64Value]) error {
+				first, err := topic.Subscribe(ctx(t), p)
+				if err != nil {
+					return err
+				}
+				second, err := topic.Subscribe(ctx(t), p)
+				if err != nil {
+					return err
+				}
+				second.Cancel(p)
+				if _, err := topic.Subscribe(ctx(t), p); err != nil {
+					return err
+				}
+				first.Cancel(p)
+				for range 3 {
+					m, err := p.Receive()
+					if err != nil {
+						return err
+					}
+					got <- m.Body.GetValue()
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			publish(t, a, topic, 2)
+			for _, want := range []int64{1, 1, 2} {
+				if g := within(t, got, "event on "+at); g != want {
+					t.Fatalf("on %s: got %d, want %d", at, g, want)
+				}
+			}
+		}
+	})
+}
+
 // Cancel leaves the events already in the mailbox, and takes back the
 // subscription's Down, there already too.
 // Guards I11.
@@ -227,7 +273,7 @@ func TestAPolicyThatRefusesTheTopic(t *testing.T) {
 			}
 		})
 		c := proctest.NewWith(t, []proctest.Option{refuse}, "a", "b")
-		spawn(t, c.Node("a"), pubsub.Config{}, proc.WithName("events"))
+		spawn(t, c.Node("a"), pubsub.Config{Name: "events"})
 		if err := subscribeFrom[proto.Message](t, c.Node("b"), pubsub.Named[*wrapperspb.Int64Value]("a", "events")); !errors.Is(err, proc.ErrNoProc) {
 			t.Fatalf("Subscribe: %v, want ErrNoProc", err)
 		}
@@ -286,7 +332,7 @@ func TestATopicOfAnotherTypeSendsNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		strs, err := pubsub.Spawn[*wrapperspb.StringValue](a, pubsub.Config{Buffer: 2, Notify: notify.PID()}, proc.WithName("strs"))
+		strs, err := pubsub.Spawn[*wrapperspb.StringValue](a, pubsub.Config{Name: "strs", Buffer: 2, Notify: notify.PID()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +393,7 @@ func TestASecondSubscribeThatGivesUpLeavesTheFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slow := proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{slowSubscribe} })
 		a := proctest.NewWith(t, []proctest.Option{slow}, "a").Node("a")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		second, got := make(chan error, 1), make(chan int64, 1)
 		if _, err := a.Spawn(func(p *proc.Process[proto.Message]) error {
 			if _, err := topic.Subscribe(ctx(t), p); err != nil {
@@ -401,7 +447,7 @@ func TestARelayThatNoSubscribeReachedEnds(t *testing.T) {
 		})
 		c := proctest.NewWith(t, []proctest.Option{hold}, "a", "b")
 		a, b := c.Node("a"), c.Node("b")
-		spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		spawn(t, a, pubsub.Config{Name: "events"})
 		done := make(chan error, 1)
 		if _, err := b.Spawn(func(p *proc.Process[proto.Message]) error {
 			c, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
@@ -416,7 +462,7 @@ func TestARelayThatNoSubscribeReachedEnds(t *testing.T) {
 			t.Fatalf("%v, want its deadline", err)
 		}
 		synctest.Wait()
-		if _, ok := b.Whereis("pubsub:{events@a}"); ok {
+		if _, ok := findRelay(b); ok {
 			t.Fatal("the relay runs")
 		}
 	})
@@ -445,7 +491,7 @@ func subscribeTwiceAndCancel(t *testing.T, p *proc.Process[proto.Message], topic
 func TestCancelUnderBothRefsLeavesTheTopic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := proctest.New(t, "a").Node("a")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		done := make(chan error, 1)
 		if _, err := a.Spawn(func(p *proc.Process[proto.Message]) error {
 			done <- subscribeTwiceAndCancel(t, p, topic)
@@ -471,7 +517,7 @@ func TestASubscribeThatGivesUpLeavesTheTopicNone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slow := proctest.WithConfig(func(_ string, cfg *proc.Config) { cfg.Hooks = []proc.Hooks{slowSubscribe} })
 		a := proctest.NewWith(t, []proctest.Option{slow}, "a").Node("a")
-		topic := spawn(t, a, pubsub.Config{}, proc.WithName("events"))
+		topic := spawn(t, a, pubsub.Config{Name: "events"})
 		done := make(chan error, 1)
 		if _, err := a.Spawn(func(p *proc.Process[proto.Message]) error {
 			c, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
