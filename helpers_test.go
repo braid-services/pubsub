@@ -206,13 +206,14 @@ func slowTopic(t *testing.T, n *proc.Node, name string) (held <-chan struct{}, a
 				_ = m.Reply(&pubsubv1.Found{From: p.PID().Proto()}, nil)
 				continue
 			}
-			if _, ok := m.Body.(*pubsubv1.Subscribe); !ok || !m.IsCall() {
+			req, ok := m.Body.(*pubsubv1.Subscribe)
+			if !ok || !m.IsCall() {
 				continue
 			}
 			h <- struct{}{}
 			select {
 			case err := <-ans:
-				_ = m.Reply(&pubsubv1.Subscribed{From: p.PID().Proto()}, err)
+				_ = m.Reply(&pubsubv1.Subscribed{Attempt: req.GetAttempt()}, err)
 			case <-p.Context().Done():
 				return nil
 			}

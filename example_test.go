@@ -112,6 +112,8 @@ func Example() {
 			last = n == 5
 		case <-done:
 			log.Fatal("the dashboard ended before the last event")
+		case <-ctx.Done():
+			log.Fatal(ctx.Err())
 		}
 	}
 	if err := warehouse.Exit(ctx, inv, "closing"); err != nil {

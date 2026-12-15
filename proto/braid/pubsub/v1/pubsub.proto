@@ -23,9 +23,9 @@ message Subscribe {
 
 // Subscribed answers Subscribe.
 message Subscribed {
-  // The process the events come from: the topic, or the relay on the
-  // subscriber's node that stands in for a topic of another node.
-  braid.proc.v1.PID from = 1;
+  reserved 1;
+  reserved "from";
+
   // How many of the last events the topic keeps, for a relay to keep as many.
   uint32 buffer = 2;
   // The full name of the message type the topic publishes, or empty when
