@@ -288,11 +288,41 @@ func TestARelayItsTopicCannotReachEnds(t *testing.T) {
 	})
 }
 
+// A local subscriber's noproc and an ordinary remote exit both mean the
+// subscriber is gone. Neither calls for a Dropped notice.
+func TestNoDroppedAfterSubscriberExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		check := proc.Hooks{OnSend: func(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+			if _, ok := s.Body.(*pubsubv1.Dropped); ok {
+				t.Errorf("sent Dropped to %v after its exit", s.To)
+			}
+			return md, nil
+		}}
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithHooks(check)}, "a", "b")
+		a, b := c.Node("a"), c.Node("b")
+		topic := spawn(t, a, pubsub.Config{})
+		local, remote := listen(t, a, topic), listen(t, b, topic)
+		if err := a.Exit(t.Context(), local.addr, proc.ReasonNoProc); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Exit(t.Context(), remote.sub.From, "bye"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if n := inspect(t, a, topic.Addr().PID(), "subscribers"); n != "0" {
+			t.Fatalf("topic has %s subscribers, want 0", n)
+		}
+	})
+}
+
 // Guards I04, I05, I08, I13.
 func TestRelayEndsWhenItsNodeRefusesTheMonitor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		refuse := proctest.WithConfig(func(name string, cfg *proc.Config) {
 			if name == "b" {
+				// Let Dropped reach the relay before its own note. The
+				// subscriber is still waiting for the answer to Subscribe.
+				cfg.Hooks = []proc.Hooks{{OnSend: holdNote{noting: make(chan struct{}, 1)}.OnSend}}
 				cfg.Admit = func(context.Context, proc.NodeID) (proc.Policy, error) {
 					return func(op proc.Op, _ string) bool { return op != proc.OpMonitor }, nil
 				}
