@@ -1,12 +1,23 @@
 # Changes
 
-## Unreleased
+## v0.6.0 (2026-12-16)
+
+Upgrade all pubsub nodes together. The subscription protocol changed even
+though proc's wire did not.
+
+Requires [proc v0.6.0](https://github.com/braid-services/proc/releases/tag/v0.6.0).
+Its wire is compatible with v0.5.0, but `proc.Info` now contains a slice.
+Compare individual fields and use `proc.PID` rather than `proc.Info` as a map key.
+
+```sh
+go get braid.services/pubsub@v0.6.0
+```
 
 ### Breaking
 
-- Upgrade all pubsub nodes together. `Subscribed.from` is gone: an old
-  relay needs it to recognize events from a new topic. Use the PID the
-  call went to, which `Subscription.From` still reports. `Found.from`
+- `Subscribed.from` is gone: an old relay needs it to recognize events
+  from a new topic. Use the PID the call went to, which
+  `Subscription.From` still reports. `Found.from`
   still resolves a name to that PID.
 - `Spawn` and `SpawnOwned` take only the node or owner and a `Config`.
   Move `proc.WithName` and `proc.WithLabel` to `Config.Name` and
