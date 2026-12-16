@@ -115,8 +115,9 @@ pubsub=pubsub.go
 bug answerBeforeKept KeptFirst $topic 's/\tif t\.up != nil && !t\.up\.caughtUp \{/\tif false && t.up != nil && !t.up.caughtUp {/'
 # A topic answers, then sends what it kept.
 bug replayAfterAnswer KeptFirst $topic 's/\t\tfor i := range t\.kept \{\n(.*?)\n\t\t\}\n/\t\tdefer func() {\n\t\tfor i := range t.kept {\n$1\n\t\t}\n\t\t}()\n/s'
-# A relay monitors its topic once its call is answered.
-bug monitorAfterCall DownLast $pubsub 's/\t\tref := p\.Monitor\(to\)\n\t\tr, err := to\.Call\[\*pubsubv1\.Subscribed\]\(ctx, p, &pubsubv1\.Subscribe\{Type: typ, Attempt: ref\.ID\}\)\n\t\tif err == nil \{\n/\t\tvar ref proc.Ref\n\t\tr, err := to.Call[*pubsubv1.Subscribed](ctx, p, &pubsubv1.Subscribe{Type: typ})\n\t\tif err == nil {\n\t\t\tref = p.Monitor(to)\n/'
+# Monitor only after the call. A self-monitor supplies a unique attempt
+# so that a stale Cancel still cannot undo a later subscription.
+bug monitorAfterCall DownLast $pubsub 's/\t\tref := p\.Monitor\(to\)\n\t\tr, err := to\.Call\[\*pubsubv1\.Subscribed\]\(ctx, p, &pubsubv1\.Subscribe\{Type: typ, Attempt: ref\.ID\}\)\n\t\tif err == nil \{\n/\t\tref := p.Monitor(p.PID())\n\t\tp.Demonitor(ref)\n\t\tr, err := to.Call[*pubsubv1.Subscribed](ctx, p, &pubsubv1.Subscribe{Type: typ, Attempt: ref.ID})\n\t\tif err == nil {\n\t\t\tref = p.Monitor(to)\n/'
 # A relay outlives its last subscriber.
 bug relayOutlives Subscribers $topic 's/\tif t\.up != nil \{\n\t\treturn &proc\.ExitError\{Reason: proc\.ReasonNormal\}\n\t\}\n\treturn nil\n\}/\treturn nil\n}/'
 # A relay keeps none of its topic's events.
