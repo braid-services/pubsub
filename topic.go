@@ -117,11 +117,26 @@ func (t *topic) run(p *proc.Process[proto.Message]) error {
 	for {
 		m, err := p.Receive()
 		if err != nil {
+			t.drain()
 			return err
 		}
 		if err := t.handle(m); err != nil {
 			return err
 		}
+	}
+}
+
+// drain handles as many messages as the mailbox held as Receive reported the
+// exit (I04), and Receives once more, or the last would end as failed for the
+// hooks.
+func (t *topic) drain() {
+	info, _ := t.p.Node().Process(t.p.PID())
+	for range info.Mailbox.Depth + 1 {
+		m, err := t.p.Receive()
+		if err != nil {
+			return
+		}
+		_ = t.handle(m)
 	}
 }
 
@@ -194,6 +209,9 @@ func (t *topic) subscribe(m proc.Msg[proto.Message]) error {
 		t.p.Log().Warn("pubsub: Subscribe must be a call", "from", m.From)
 		return nil
 	}
+	if t.up != nil && t.p.Context().Err() != nil {
+		return nil // unanswered as the relay ends, it goes to another (I06)
+	}
 	req := m.Body.(*pubsubv1.Subscribe)
 	want := req.GetType()
 	if t.up != nil && t.up.sub.From.IsZero() {
@@ -202,8 +220,11 @@ func (t *topic) subscribe(m proc.Msg[proto.Message]) error {
 		ctx, cancel := m.Context(t.p.Context())
 		defer cancel()
 		s, r, err := subscribe(ctx, t.p, t.up.addr, want)
-		if err != nil {
+		ended := t.p.Context().Err() != nil // told to exit: unanswered, as above
+		if err != nil && !ended {
 			_ = m.Reply(nil, toRelay(err))
+		}
+		if err != nil || ended {
 			// With no subscriber, the relay ends: the calls queued behind
 			// this one fail with ErrNoProc, and Subscribe starts another
 			// relay for them, which tries again.

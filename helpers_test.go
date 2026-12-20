@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,4 +223,23 @@ func slowTopic(t *testing.T, n *proc.Node, name string) (held <-chan struct{}, a
 		t.Fatal(err)
 	}
 	return h, ans
+}
+
+// opener returns a func that closes gate, which a test that fails does too:
+// called once the cluster is made, before its nodes stop.
+func opener(t *testing.T, gate chan struct{}) (open func()) {
+	open = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(open)
+	return open
+}
+
+// busyWith holds a process labelled label, as it takes a message of body's
+// type, until gate is closed.
+func busyWith(label string, body proto.Message, gate <-chan struct{}) proc.Hooks {
+	return proc.Hooks{OnReceive: func(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+		if r.Label == label && r.Body != nil && proto.MessageName(r.Body) == proto.MessageName(body) {
+			<-gate
+		}
+		return md, nil
+	}}
 }

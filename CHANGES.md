@@ -1,5 +1,33 @@
 # Changes
 
+## v0.7.0 (2026-12-20)
+
+The wire is unchanged: nodes of v0.6.0 and v0.7.0 can share a cluster.
+
+Requires [proc v0.7.0](https://github.com/braid-services/proc/releases/tag/v0.7.0),
+whose `Receive` reports an exit before queued mail. Move to both together:
+on proc v0.7.0, pubsub v0.6.0 loses the events queued at a topic told to
+exit, or whose node stops. pubsub v0.7.0 still sends them on before the
+topic's `Down`.
+
+```sh
+go get braid.services/pubsub@v0.7.0
+```
+
+### Breaking
+
+- A subscriber linked to its topic, with `p.Link(topic.Addr())`, may end
+  before it has handled the topic's last events, which are then lost. To get
+  them all, drop the link and end on the `Down` with `sub.Ref`, or trap exits
+  and receive until that `Down`.
+
+### Fixed
+
+- A relay told to exit takes no new subscriber: `Subscribe` starts another
+  relay. It could fail with `context.Canceled`, its own ctx not done, or
+  subscribe through the relay that was ending and get its `Down` while the
+  topic ran on.
+
 ## v0.6.0 (2026-12-16)
 
 Upgrade all pubsub nodes together. The subscription protocol changed even

@@ -1,7 +1,11 @@
 package pubsub_test
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 
@@ -92,6 +96,161 @@ func TestOwnedTopicEndsWithItsOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		l.expect(t, "down closing")
+	})
+}
+
+// A topic told to exit, or whose node stops, sends on the events queued by
+// then, with their metadata, before its Down, and does not go on for a
+// publisher that does.
+// Guards I04.
+func TestATopicToldToExitSendsWhatWasQueued(t *testing.T) {
+	for reason, end := range map[string]func(*testing.T, *proctest.Cluster, Events){
+		"bye": func(t *testing.T, c *proctest.Cluster, topic Events) {
+			if err := c.Node("a").Exit(ctx(t), topic.Addr(), "bye"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		proc.ReasonShutdown: func(_ *testing.T, c *proctest.Cluster, _ Events) { go c.Stop("a") },
+	} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var a *proc.Node
+				var topic Events
+				late := 0
+				gate := make(chan struct{})
+				c := proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(name string, cfg *proc.Config) {
+					if name != "a" {
+						return
+					}
+					cfg.Hooks = append(cfg.Hooks, proc.Hooks{OnReceive: func(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+						switch e, _ := r.Body.(*wrapperspb.Int64Value); {
+						case e == nil:
+						case e.GetValue() == 1: // the topic is busy with the first
+							<-gate
+						case late < 32: // each it takes after that brings another
+							late++
+							_ = topic.Publish(context.Background(), a, wrapperspb.Int64(9))
+						}
+						return md, nil
+					}})
+				})}, "a", "b")
+				open := opener(t, gate)
+				a = c.Node("a")
+				topic = spawn(t, a, pubsub.Config{})
+				l := listen(t, c.Node("b"), topic)
+				for i := range int64(3) {
+					md := proc.WithMetadata(ctx(t), proc.Metadata{"n": fmt.Sprint(i + 1)})
+					if err := topic.Publish(md, a, wrapperspb.Int64(i+1)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				end(t, c, topic)
+				synctest.Wait()
+				open()
+				l.expect(t, "1 n=1", "2 n=2", "3 n=3", "9", "down "+reason) // one that came since at most
+			})
+		})
+	}
+}
+
+// A topic told to exit takes a Subscribe queued by then: the subscriber has
+// the events it keeps, then its Down.
+// Guards I04.
+func TestATopicToldToExitTakesAQueuedSubscribe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		a := proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) {
+			cfg.Hooks = []proc.Hooks{busyWith("pubsub.topic", &wrapperspb.Int64Value{}, gate)}
+		})}, "a").Node("a")
+		open := opener(t, gate)
+		topic := spawn(t, a, pubsub.Config{Buffer: 1})
+		publish(t, a, topic, 1)
+		exited := make(chan error, 1)
+		go func() {
+			synctest.Wait() // the Subscribe is queued
+			exited <- a.Exit(t.Context(), topic.Addr(), "bye")
+			open()
+		}()
+		l := listen(t, a, topic)
+		if err := <-exited; err != nil {
+			t.Fatal(err)
+		}
+		l.expect(t, "1", "down bye")
+	})
+}
+
+// What a topic told to exit sends on has not failed, as its hooks hear it.
+func TestATopicToldToExitFailsNoEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate, done := make(chan struct{}), make(chan error, 8)
+		a := proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) {
+			cfg.Hooks = []proc.Hooks{busyWith("pubsub.topic", &wrapperspb.Int64Value{}, gate), {
+				OnReceive: func(r proc.ReceiveInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+					if r.Label != "pubsub.topic" {
+						return md, nil
+					}
+					return md, func(err error) { done <- err }
+				},
+			}}
+		})}, "a").Node("a")
+		open := opener(t, gate)
+		topic := spawn(t, a, pubsub.Config{})
+		publish(t, a, topic, 1, 2, 3)
+		synctest.Wait()
+		if err := a.Exit(ctx(t), topic.Addr(), "bye"); err != nil {
+			t.Fatal(err)
+		}
+		open()
+		for i := range 3 {
+			if err := within(t, done, "event done"); err != nil {
+				t.Errorf("event %d: %v", i+1, err)
+			}
+		}
+	})
+}
+
+// A topic told to exit takes no more than its mailbox holds: the Down of a
+// subscriber that left first counts in the depth, and never comes.
+func TestATopicToldToExitStopsAtTheEndOfItsMailbox(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		gate, leave := make(chan struct{}), make(chan struct{})
+		a := proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) {
+			cfg.Hooks = append(cfg.Hooks, busyWith("pubsub.topic", &wrapperspb.Int64Value{}, gate))
+			cfg.Logger = slog.New(slog.NewTextHandler(&log, nil))
+		})}, "a").Node("a")
+		open := opener(t, gate)
+		topic := spawn(t, a, pubsub.Config{})
+		subscribed := make(chan pubsub.Subscription, 1)
+		if _, err := a.Spawn(func(p *proc.Process[proto.Message]) error {
+			s, err := topic.Subscribe(ctx(t), p)
+			if err != nil {
+				return err
+			}
+			subscribed <- s
+			<-leave
+			s.Cancel(p)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pid := within(t, subscribed, "the subscription").From
+		publish(t, a, topic, 1)
+		synctest.Wait()
+		close(leave)
+		synctest.Wait()
+		if info, ok := a.Process(pid); !ok || info.Mailbox.Depth != 2 {
+			t.Fatalf("%d queued, want the Unsubscribe and the Down", info.Mailbox.Depth)
+		}
+		if err := a.Exit(ctx(t), pid, "bye"); err != nil {
+			t.Fatal(err)
+		}
+		open()
+		synctest.Wait()
+		if _, ok := a.Process(pid); ok || bytes.Contains(log.Bytes(), []byte("dropped a message")) {
+			t.Fatalf("running: %v, logged %q", ok, log.String())
+		}
 	})
 }
 

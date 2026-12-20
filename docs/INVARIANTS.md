@@ -123,20 +123,28 @@ a kept one too, and nothing of another message's.
 ## I04 Every subscriber gets every event, until its Down
 
 A subscription receives every event the topic takes after it, until its
-`Down`, unless a bound on a mailbox or a link refuses one. Across nodes
+`Down`, unless a bound on a mailbox or a link refuses one. A topic told to
+exit, or whose node stops, takes those queued by then first. Across nodes
 this requires calls to the topic, sends to the relay, monitors both ways
 and compatible protobuf registrations.
 
 - **Enforced by:** `publish` sends each event to every subscriber; a
-  relay hands on each event of its topic to every subscriber of its own
+  relay hands on each event of its topic to every subscriber of its own;
+  `run`, told to exit, handles as many messages as were queued, and one more
+  at most (`drain`)
 - **Builds on:** proc's I01 (per-sender order), I02 (a process's last
   message comes before its `Down`), I38 (a watch that cannot go cuts the
-  peer's link: a relay its topic drops as unreachable gets its `Down`)
+  peer's link: a relay its topic drops as unreachable gets its `Down`),
+  I48 (an exit comes before queued mail, which a process can still take)
 - **Guards:** TestARelayItsTopicCannotReachEnds,
-  TestATopicByNameAndByPIDGetsTwoRelays, TestEventsKeepTheirMetadata,
+  TestARelayToldToExitTakesNoSubscribe,
+  TestATopicByNameAndByPIDGetsTwoRelays,
+  TestATopicToldToExitSendsWhatWasQueued,
+  TestATopicToldToExitTakesAQueuedSubscribe, TestEventsKeepTheirMetadata,
   TestRelayEndsWhenItsNodeRefusesTheMonitor,
   TestRemoteSubscribersShareARelay, FuzzTopics
-- **FuzzTopics:** NoneMissed, checked in runs with no bound
+- **FuzzTopics:** NoneMissed: each topic took every event published to it,
+  by its end too, and, in runs with no bound, each subscription has its last
 - **Broken on purpose:** `sendsToOne`, `publish` sending to one subscriber:
   TestATopicByNameAndByPIDGetsTwoRelays, TestEventsKeepTheirMetadata,
   TestRemoteSubscribersShareARelay; FuzzTopics (1 s: KeptFirst, InOrder or
@@ -144,15 +152,25 @@ and compatible protobuf registrations.
   or its last). proc v0.1.0, whose watch that gets no link cuts nothing: the
   relay its topic dropped waits with no `Down`,
   TestARelayItsTopicCannotReachEnds. No notice of a refused monitor:
-  TestRelayEndsWhenItsNodeRefusesTheMonitor.
+  TestRelayEndsWhenItsNodeRefusesTheMonitor. `noDrain`, a topic ending as it
+  is told to exit: TestARelayToldToExitTakesNoSubscribe,
+  TestATopicToldToExitSendsWhatWasQueued,
+  TestATopicToldToExitTakesAQueuedSubscribe,
+  TestCancelLeavesTheEventsButNotTheDown; FuzzTopics (NoneMissed, 1 s).
+  `drain` going on while there is mail:
+  TestATopicToldToExitSendsWhatWasQueued. A relay told to exit leaving what
+  was queued: TestARelayToldToExitTakesNoSubscribe. A topic, not a relay
+  alone, taking no `Subscribe` once told to exit:
+  TestATopicToldToExitTakesAQueuedSubscribe.
 
 ## I05 The Down ends the events, and says the topic's reason
 
 The `Down` with the subscription's `Ref` is the last message from its
 `From`, and its reason is the topic's, an owned topic's being its owner's,
 or `noconnection`; or, through a relay, `normal` when the subscription
-ended under another `Ref`, which ended the relay, or `noproc` when the
-relay received `Dropped` from its topic after a refused monitor.
+ended under another `Ref`, which ended the relay, `noproc` when the relay
+received `Dropped` from its topic after a refused monitor, or the reason the
+relay was itself told to exit with.
 
 - **Enforced by:** `subscribe` monitors before it calls, and by PID: a
   `Name` of its node looked up with `Whereis`, one of another node with a
@@ -196,14 +214,18 @@ with a `*proc.Process[*dynamicpb.Message]`, or its ctx's error.
 before it answered is tried again.
 
 - **Enforced by:** a relay answers with the sentinel its own call failed
-  with (`toRelay`), `ErrNodeStopped` among them, and `ErrNoConnection` for
-  a full link too, as proc's `LinkError` is one; a topic refuses a
-  `Subscribe` of another type; a subscriber whose relay ended unanswered
-  starts another, told apart from one that answered `ErrNoProc` for its
-  topic by the `RemoteError`; a relay looks a name up again when the
+  with (`toRelay`), `ErrNoConnection` for a full link too, as proc's
+  `LinkError` is one; a topic refuses a `Subscribe` of another type; a
+  subscriber whose relay ended unanswered starts another, told apart from
+  one that answered `ErrNoProc` for its topic by the `RemoteError`; a relay
+  told to exit answers no `Subscribe` it takes from then on (`subscribe`),
+  nor the one it was subscribing for; a relay looks a name up again when the
   process it found has ended
 - **Builds on:** proc's I36 (an unanswered call fails with the sentinel)
 - **Guards:** TestARelayLooksUpANameAgainWhenItsHolderEnds,
+  TestARelayToldToExitAsItSubscribesLeavesItToAnother,
+  TestARelayToldToExitAsItsTopicAnswersTakesNoSubscribe,
+  TestARelayToldToExitTakesNoSubscribe,
   TestASubscriberOfAnyMessageTakesATopicOfOneType,
   TestATopicOfAnotherTypeSendsNothing, TestDynamicEventsAcrossNodes,
   TestSubscribeErrors,
@@ -217,7 +239,12 @@ before it answered is tried again.
   TestARelayLooksUpANameAgainWhenItsHolderEnds. No new relay for a
   subscriber whose relay ended:
   TestSubscribersQueuedOnAFailedRelayStartAnother. A remote concrete
-  dynamic mailbox accepted: TestDynamicEventsAcrossNodes.
+  dynamic mailbox accepted: TestDynamicEventsAcrossNodes. A relay told to
+  exit subscribing what was queued: TestARelayToldToExitTakesNoSubscribe. One
+  answering with its own end:
+  TestARelayToldToExitAsItSubscribesLeavesItToAnother. One subscribing the
+  call its topic has just answered:
+  TestARelayToldToExitAsItsTopicAnswersTakesNoSubscribe.
 
 ## I07 A Subscribe that fails leaves nothing behind
 
@@ -376,9 +403,9 @@ never one of `braid.pubsub.v1`, pubsub's own, though its type is
 
 ## I13 A topic ends only when told to, a relay with its topic or its last subscriber
 
-A topic ends when it is asked to exit, or with its owner; a relay when its
-topic does, when its topic tells it the monitor was refused, or when
-its last subscriber leaves. A subscriber that leaves
+A topic ends when it is asked to exit, or with its owner; a relay when it is
+asked to, when its topic ends, when its topic tells it the monitor was
+refused, or when its last subscriber leaves. A subscriber that leaves
 while others stay, or an `Unsubscribe` of a subscription already gone,
 ends neither.
 

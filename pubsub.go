@@ -25,7 +25,8 @@ type Config struct {
 	Buffer int
 	// Notify, when set, is sent a *pubsubv1.Demand when the first
 	// subscriber comes and when the last one leaves: for a producer that
-	// works only while someone listens. A Demand carries no metadata.
+	// works only while someone listens. A Demand carries no metadata. None
+	// says that the topic ended: a producer that does not own it monitors it.
 	Notify proc.Target
 }
 
@@ -47,7 +48,9 @@ func TopicOf[E proto.Message](t proc.Target) Topic[E] {
 }
 
 // Addr returns the address of the topic's process, to monitor it, link to
-// it, or ask it to exit.
+// it, or ask it to exit. A subscriber linked to it may end before it has
+// handled the topic's last events, which the Down with Subscription.Ref
+// follows.
 func (t Topic[E]) Addr() proc.Addr[proto.Message] { return t.addr }
 
 func (t Topic[E]) String() string { return t.addr.String() }
@@ -70,8 +73,9 @@ type Subscription struct {
 	// Ref is the subscriber's monitor of From. The Down with Ref means no
 	// more events come: its reason is the topic's exit reason, or
 	// noconnection when the topic's node became unreachable. A relay
-	// ends with noproc if told its topic could not monitor it, or normal
-	// when cancellation under another Ref ended the relay.
+	// ends with noproc if told its topic could not monitor it, normal when
+	// cancellation under another Ref ended the relay, or the reason it was
+	// itself told to exit with, while the topic may run on.
 	Ref proc.Ref
 
 	attempt uint64 // the Subscribe that added p, shared by all its Refs

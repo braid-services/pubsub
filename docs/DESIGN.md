@@ -22,6 +22,30 @@ first subscriber comes and after the last leaves (`demand`), with no
 metadata: the topic's sends would otherwise carry that of the message it
 is handling, a subscriber's `Subscribe` or `Unsubscribe`.
 
+## Told to exit
+
+`Receive` reports an exit, or the node's stop, ahead of what is queued
+(proc's I48), so `run` then handles the queue before it returns (`drain`):
+the events published by then reach the subscribers, whose `Down` follows. It
+handles as many messages as the mailbox held, not until none is left, or a
+busy publisher could keep the topic from ending. It then calls `Receive` once
+more, and handles what came since, if anything did: that call ends the last
+message for the hooks, which would hear of it as failed, with the exit's
+reason, if `run` returned instead.
+
+The topic's Context has ended by then, but its events go out with `SendTo`,
+which dials a node it has no link to all the same. A replay goes over the
+link the monitor of its subscriber has just used. A `Demand`, to a node with
+no link, is lost.
+
+A relay drains too, for the events it was sent, but takes no `Subscribe`: its
+subscriber would get the relay's `Down` while the topic runs on. Left
+unanswered, the call fails as the relay ends, and the subscriber starts
+another relay. So does the call a relay was subscribing for when it was told
+to exit: the error would be the relay's own end, not the topic's answer. A
+subscriber already waiting for the kept events is answered, as it has some of
+them, and another relay would send them again.
+
 ## Subscribing: the replay, then the answer
 
 `Subscribe` is a call. The topic adds the caller, sends it the events it

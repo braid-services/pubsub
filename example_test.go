@@ -39,10 +39,9 @@ func inventory(p *proc.Process[*wrapperspb.Int64Value]) error {
 }
 
 // dashboard subscribes to the stock topic of another node, telling
-// subscribed how that went, and prints each level until the topic ends,
-// telling seen of each. Its mailbox takes the topic's events, so they are
-// plain messages to it.
-func dashboard(subscribed chan<- error, done chan<- struct{}, seen chan<- int64) func(*proc.Process[*wrapperspb.Int64Value]) error {
+// subscribed how that went, and prints each level until the topic ends. Its
+// mailbox takes the topic's events, so they are plain messages to it.
+func dashboard(subscribed chan<- error, done chan<- struct{}) func(*proc.Process[*wrapperspb.Int64Value]) error {
 	return func(p *proc.Process[*wrapperspb.Int64Value]) error {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(p.Context(), 5*time.Second)
@@ -62,7 +61,6 @@ func dashboard(subscribed chan<- error, done chan<- struct{}, seen chan<- int64)
 				return nil
 			}
 			fmt.Println("left:", m.Body.GetValue())
-			seen <- m.Body.GetValue()
 		}
 	}
 }
@@ -90,8 +88,8 @@ func Example() {
 	}
 
 	// The dashboard subscribes from the other node, and gets those two first.
-	subscribed, done, seen := make(chan error, 1), make(chan struct{}), make(chan int64, 8)
-	if _, err := shop.Spawn(dashboard(subscribed, done, seen)); err != nil {
+	subscribed, done := make(chan error, 1), make(chan struct{})
+	if _, err := shop.Spawn(dashboard(subscribed, done)); err != nil {
 		log.Fatal(err)
 	}
 	if err := <-subscribed; err != nil {
@@ -103,19 +101,8 @@ func Example() {
 		log.Fatal(err)
 	}
 
-	// The topic is inventory's: when inventory exits, the dashboard learns
-	// that the topic ended, and why. An event the topic has not taken yet
-	// when it ends is lost, so the example waits for the last to be seen.
-	for last := false; !last; {
-		select {
-		case n := <-seen:
-			last = n == 5
-		case <-done:
-			log.Fatal("the dashboard ended before the last event")
-		case <-ctx.Done():
-			log.Fatal(ctx.Err())
-		}
-	}
+	// The topic is inventory's: when inventory exits, the dashboard gets what
+	// was published by then, and learns that the topic ended, and why.
 	if err := warehouse.Exit(ctx, inv, "closing"); err != nil {
 		log.Fatal(err)
 	}

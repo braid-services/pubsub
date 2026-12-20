@@ -54,6 +54,7 @@ func FuzzTopics(f *testing.F) {
 		{0, 0, 12, 2, 1, 3, 0, 1, 0, 11, 45, 2, 1, 12, 12, 1, 0, 3, 1, 11, 60},     // an event on its way to the relay
 		{0, 0, 12, 2, 0, 3, 0, 4, 0, 11, 20, 1, 2, 11, 20, 12, 12, 3, 128, 11, 60}, // a timed-out resubscription can replay
 		{3, 0, 24, 2, 1, 3, 0, 1, 6, 1, 6, 11, 20},                                 // bounds
+		{0, 12, 12, 0, 24, 2, 0, 3, 0, 1, 6, 6, 0, 11, 60},                         // a slow topic told to exit with events queued
 	} {
 		f.Add(seed)
 	}
@@ -548,6 +549,9 @@ func (w *topicsWorld) subscribeNow(s *fuzzSubscriber, p *proc.Process[proto.Mess
 	w.mu.Unlock()
 	for {
 		m, err := p.ReceiveTimeout(0)
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			m, err = p.ReceiveTimeout(0) // an exit comes before queued mail, once
+		}
 		if err != nil {
 			break
 		}
@@ -885,6 +889,10 @@ func (w *topicsWorld) check() {
 		}
 	}
 	for _, g := range w.gens {
+		// Each was in the topic's mailbox before it was told to end, if it was.
+		if last := w.taken[g.pid]; last != g.published {
+			w.broke("NoneMissed: topic %d took %d of the %d events published to it", g.id, last, g.published)
+		}
 		for i, d := range w.demand[g.pid] {
 			if d != (i%2 == 0) {
 				w.broke("Demand: topic %d notified %v", g.id, w.demand[g.pid])

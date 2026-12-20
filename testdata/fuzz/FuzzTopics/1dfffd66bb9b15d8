@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("1A$)BC7xB7\x85\xfa.7\"7A77C\xffc\x00\x001\xaa9B\xaa\xaaB*\"\"2.8#01,x\x85xb&7")

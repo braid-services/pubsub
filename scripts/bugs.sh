@@ -150,6 +150,8 @@ bug relayEndsNormal DownLast $topic 's/\t\t\treturn &proc\.ExitError\{Reason: m\
 bug failKeepsMonitor DownLast $pubsub 's/\t\tp\.Demonitor\(ref\)\n\t\tif ctx\.Err/\t\tif ctx.Err/'
 # Cancel does not tell the topic.
 bug cancelStays 'Subscribers|Demand' $pubsub 's/\t_ = p\.SendTo\(s\.From, &pubsubv1\.Unsubscribe\{Attempt: s\.attempt\}\)\n//'
+# A topic told to exit ends with what was queued unsent.
+bug noDrain NoneMissed $topic 's/\t\t\tt\.drain\(\)\n//'
 # The last subscriber leaves with no Demand.
 bug noDemandOff Demand $topic 's/\tt\.demand\(false\)\n//'
 

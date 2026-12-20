@@ -91,7 +91,11 @@ Cancelling the other `Ref` later does not cancel a new subscription.
 | it exits | is forgotten: the topic monitors its subscribers |
 
 A subscriber that should end with the topic, rather than be told, links
-to it as well: `p.Link(topic.Addr())`.
+to it as well: `p.Link(topic.Addr())`. It may end before it has handled the
+topic's last events: those in its mailbox, and, from a topic of another
+node, those still on their way through the relay. One that must have them
+ends on the `Down` with `sub.Ref`, with no link, or traps exits and goes on
+receiving until that `Down`.
 
 `ctx` bounds the whole of `Subscribe`. If it ends first, `Subscribe` tells
 the topic to forget `p`, if this `Subscribe` added it, in case the request
@@ -117,6 +121,9 @@ if d, ok := m.Body.(*pubsubv1.Demand); ok {
 	polling = d.GetSubscribed()
 }
 ```
+
+A topic that ends with subscribers sends no `Demand` for it: a producer that
+does not own the topic monitors it.
 
 The `Demand` is a message like any other, so the notified process's
 mailbox must accept it: `proto.Message`, or an interface both types
@@ -188,8 +195,9 @@ topic.
   own. Later events follow once, in order, with their original metadata.
 - The `Down` with `sub.Ref` is the last message from `sub.From`, and its
   reason is the topic's, or `noconnection`; or, through a relay, `normal`
-  when cancellation under another `Ref` ended the relay, or `noproc`
-  when the topic told the relay it could not monitor it.
+  when cancellation under another `Ref` ended the relay, `noproc` when the
+  topic told the relay it could not monitor it, or the reason the relay was
+  itself told to exit with.
 - A `Subscribe` that fails says why with proc's sentinel errors, and
   leaves no `Down` behind; one that gave up leaves the topic no subscriber
   it added.
@@ -197,7 +205,8 @@ topic.
   node has at most one relay for each address of a topic; a relay that a
   `Subscribe` call reached ends when its last subscriber leaves.
 - A topic ends only when it is asked to exit or with its owner, and a
-  relay only with its upstream subscription or its last subscriber.
+  relay only when it is asked to, or with its upstream subscription or its
+  last subscriber.
 - `Demand` alternates, true first.
 
 [docs/INVARIANTS.md](docs/INVARIANTS.md) has each, the code that keeps it,

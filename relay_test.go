@@ -420,6 +420,125 @@ func TestSubscribersQueuedOnAFailedRelayStartAnother(t *testing.T) {
 	})
 }
 
+// subscribing has a new process of n subscribe to topic, with no deadline,
+// and returns how that went.
+func subscribing(t *testing.T, n *proc.Node, topic Events) <-chan subscribed {
+	t.Helper()
+	done := make(chan subscribed, 1)
+	if _, err := n.Spawn(func(p *proc.Process[proto.Message]) error {
+		s, err := topic.Subscribe(t.Context(), p)
+		done <- subscribed{s, err}
+		_, err = p.Receive()
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return done
+}
+
+type subscribed struct {
+	sub pubsub.Subscription
+	err error
+}
+
+// A relay told to exit leaves the Subscribes it has not answered to another
+// relay, be it the first it takes or those queued behind events, which it
+// hands on.
+// Guards I04, I06.
+func TestARelayToldToExitTakesNoSubscribe(t *testing.T) {
+	for name, busy := range map[string]proto.Message{
+		"the first":     &pubsubv1.Subscribe{},
+		"behind events": &wrapperspb.Int64Value{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				c := proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) {
+					cfg.Hooks = []proc.Hooks{busyWith("pubsub.relay", busy, gate)}
+				})}, "a", "b")
+				open := opener(t, gate)
+				a, b := c.Node("a"), c.Node("b")
+				spawn(t, a, pubsub.Config{Name: "events"})
+				topic := pubsub.Named[*wrapperspb.Int64Value]("a", "events")
+				var l *listener
+				if name != "the first" {
+					l = listen(t, b, topic)
+					publish(t, a, topic, 1, 2, 3)
+					synctest.Wait()
+				}
+				waiting := []<-chan subscribed{subscribing(t, b, topic), subscribing(t, b, topic)}
+				synctest.Wait()
+				relay, ok := findRelay(b)
+				if !ok {
+					t.Fatal("no relay")
+				}
+				if err := b.Exit(ctx(t), relay, "bye"); err != nil {
+					t.Fatal(err)
+				}
+				open()
+				for _, done := range waiting {
+					if r := within(t, done, "answer to Subscribe"); r.err != nil || r.sub.From == relay {
+						t.Fatalf("subscribed through %v, %v; want a relay other than %v", r.sub.From, r.err, relay)
+					}
+				}
+				if l != nil {
+					l.expect(t, "1", "2", "3", "down bye")
+				}
+			})
+		})
+	}
+}
+
+// A relay told to exit just as its topic answers takes no subscriber either.
+// Guards I06.
+func TestARelayToldToExitAsItsTopicAnswersTakesNoSubscribe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var b *proc.Node
+		var ended proc.PID
+		c := proctest.NewWith(t, []proctest.Option{proctest.WithConfig(func(_ string, cfg *proc.Config) {
+			cfg.Hooks = []proc.Hooks{{OnSend: func(s proc.SendInfo, md proc.Metadata) (proc.Metadata, proc.Done) {
+				if _, ok := s.Body.(*pubsubv1.Subscribe); !ok || s.FromLabel != "pubsub.relay" || !ended.IsZero() {
+					return md, nil
+				}
+				ended = s.From
+				return md, func(error) { _ = b.Exit(t.Context(), s.From, "bye") } // the call has returned
+			}}}
+		})}, "a", "b")
+		b = c.Node("b")
+		spawn(t, c.Node("a"), pubsub.Config{Name: "events"})
+		done := subscribing(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "events"))
+		if r := within(t, done, "answer to Subscribe"); r.err != nil || ended.IsZero() || r.sub.From == ended {
+			t.Fatalf("subscribed through %v, %v; want a relay other than %v", r.sub.From, r.err, ended)
+		}
+	})
+}
+
+// A relay told to exit as it waits for its topic's answer leaves the
+// Subscribe it makes the call for to another relay.
+// Guards I06.
+func TestARelayToldToExitAsItSubscribesLeavesItToAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := proctest.New(t, "a", "b")
+		b := c.Node("b")
+		held, answer := slowTopic(t, c.Node("a"), "slow")
+		done := subscribing(t, b, pubsub.Named[*wrapperspb.Int64Value]("a", "slow"))
+		within(t, held, "the relay's Subscribe")
+		relay, ok := findRelay(b)
+		if !ok {
+			t.Fatal("no relay")
+		}
+		if err := b.Exit(ctx(t), relay, "bye"); err != nil {
+			t.Fatal(err)
+		}
+		answer <- nil // to the relay that gave up
+		within(t, held, "another relay's Subscribe")
+		answer <- nil
+		if r := within(t, done, "answer to Subscribe"); r.err != nil || r.sub.From == relay {
+			t.Fatalf("subscribed through %v, %v; want a relay other than %v", r.sub.From, r.err, relay)
+		}
+	})
+}
+
 // holdNote holds a relay's note to itself, which it sends once its topic
 // answered, for a second, after telling noting.
 type holdNote struct {
