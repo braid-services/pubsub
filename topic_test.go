@@ -421,7 +421,16 @@ func TestTopicIgnoresStrayRequests(t *testing.T) {
 		topic := spawn(t, a, pubsub.Config{})
 		l := listen(t, a, topic)
 		for _, m := range []proto.Message{&pubsubv1.Subscribe{}, &pubsubv1.Unsubscribe{}, &pubsubv1.Subscribed{}} {
-			if err := topic.Addr().Send(ctx(t), a, m); err != nil {
+			// From a process of its own that lives on, so that nothing undoes it.
+			sent := make(chan error, 1)
+			if _, err := a.Spawn(func(p *proc.Process[proto.Message]) error {
+				sent <- topic.Addr().Send(ctx(t), p, m)
+				<-p.Context().Done()
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := within(t, sent, "send"); err != nil {
 				t.Fatal(err)
 			}
 		}

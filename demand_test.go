@@ -67,6 +67,16 @@ func TestNotifyTellsWhenTheFirstSubscriberComesAndTheLastLeaves(t *testing.T) {
 		if within(t, demand, "demand") {
 			t.Fatal("last subscriber gone: want no demand")
 		}
+		// Nor is there any from the exit of one that left before, or from an
+		// Unsubscribe of one that never came.
+		if err := a.Exit(ctx(t), l2.addr, "bye"); err != nil {
+			t.Fatal(err)
+		}
+		noDemand()
+		if err := topic.Addr().Send(ctx(t), a, &pubsubv1.Unsubscribe{}); err != nil {
+			t.Fatal(err)
+		}
+		noDemand()
 		listen(t, a, topic)
 		if !within(t, demand, "demand") {
 			t.Fatal("a subscriber again: want demand")

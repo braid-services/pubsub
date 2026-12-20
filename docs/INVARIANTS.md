@@ -357,7 +357,11 @@ no metadata.
   TestNotifyTellsWhenTheFirstSubscriberComesAndTheLastLeaves; FuzzTopics
   (Demand, 1 s). `noDemandOff`:
   TestNotifyTellsWhenTheFirstSubscriberComesAndTheLastLeaves; FuzzTopics
-  (Demand, 3 s).
+  (Demand, 3 s). A subscriber that unsubscribed still monitored, or an
+  `Unsubscribe` taken from a process that never subscribed, each a second
+  false: nothing failed, and
+  TestNotifyTellsWhenTheFirstSubscriberComesAndTheLastLeaves, given both,
+  fails.
 
 ## I11 No Down is received once Cancel returns
 
@@ -397,7 +401,9 @@ never one of `braid.pubsub.v1`, pubsub's own, though its type is
   `recover`: TestASubscriberOfAnyMessageTakesATopicOfOneType,
   TestTopicOfAnyMessage, TestTopicOfDynamicMessages, each of which, run
   alone, panics. An unanswered `Unsubscribe` call:
-  TestTopicIgnoresStrayRequests. A relay accepting a stranger's `Dropped`:
+  TestTopicIgnoresStrayRequests. A `Subscribe` that is not a call taken as
+  one: nothing failed, as the stray `Unsubscribe` after it came from the same
+  sender; TestTopicIgnoresStrayRequests sends each from its own. A relay accepting a stranger's `Dropped`:
   TestARelayHandsOnOnlyItsTopicsEvents. A remote concrete dynamic mailbox
   accepted: TestDynamicEventsAcrossNodes.
 
